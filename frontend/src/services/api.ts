@@ -9,6 +9,7 @@ import { collection, doc, setDoc, getDocs, getDoc, deleteDoc } from 'firebase/fi
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '',
+  timeout: 3000, // 3s timeout prevents hanging on offline/slow servers
 });
 
 api.interceptors.request.use((config) => {
@@ -44,11 +45,9 @@ async function safeApiCall<T>(apiFn: () => Promise<T>, fallbackFn: () => T | Pro
   }
   try {
     return await apiFn();
-  } catch (err: any) {
-    if (!err.response || err.response.status === 404 || err.response.status === 405 || err.message?.includes('Network Error')) {
-      return await fallbackFn();
-    }
-    throw err;
+  } catch {
+    // Fall back immediately on server offline, timeout, network error, or HTTP error
+    return await fallbackFn();
   }
 }
 
@@ -178,26 +177,37 @@ export const apiClient = {
   // Customers (with Firebase Cloud Firestore Sync)
   listCustomers: async (search?: string): Promise<Customer[]> => {
     return safeApiCall(
-      async () => (await api.get('/api/customers', { params: { search } })).data,
       async () => {
-        try {
-          const snap = await getDocs(collection(db, 'customers'));
-          const list: Customer[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Customer));
-          localStorage.setItem('veoma_local_customers', JSON.stringify(list));
-          if (search) {
-            const s = search.toLowerCase();
-            return list.filter((c) => c.name.toLowerCase().includes(s) || c.phone.includes(s));
-          }
-          return list;
-        } catch {
-          const raw = localStorage.getItem('veoma_local_customers');
-          let list: Customer[] = raw ? JSON.parse(raw) : [];
-          if (search) {
-            const s = search.toLowerCase();
-            list = list.filter((c) => c.name.toLowerCase().includes(s) || c.phone.includes(s));
-          }
-          return list;
+        const res = await api.get('/api/customers', { params: { search } });
+        if (!search) {
+          try { localStorage.setItem('veoma_local_customers', JSON.stringify(res.data)); } catch {}
         }
+        return res.data;
+      },
+      async () => {
+        const raw = localStorage.getItem('veoma_local_customers');
+        let cached: Customer[] = raw ? JSON.parse(raw) : [];
+
+        const bgSync = getDocs(collection(db, 'customers'))
+          .then((snap) => {
+            const list: Customer[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Customer));
+            try { localStorage.setItem('veoma_local_customers', JSON.stringify(list)); } catch {}
+            return list;
+          })
+          .catch(() => cached);
+
+        const filterList = (list: Customer[]) => {
+          if (!search) return list;
+          const s = search.toLowerCase();
+          return list.filter((c) => c.name?.toLowerCase().includes(s) || (c.phone && c.phone.includes(s)));
+        };
+
+        if (cached && cached.length > 0) {
+          bgSync.catch(() => {});
+          return filterList(cached);
+        }
+        const fresh = await bgSync;
+        return filterList(fresh);
       }
     );
   },
@@ -300,18 +310,29 @@ export const apiClient = {
   // Orders (with Firebase Cloud Firestore Sync)
   listOrders: async (filters?: any): Promise<Order[]> => {
     return safeApiCall(
-      async () => (await api.get('/api/orders', { params: filters })).data,
       async () => {
-        try {
-          const snap = await getDocs(collection(db, 'orders'));
-          const list: Order[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Order));
-          list.sort((a, b) => new Date(b.order_date).getTime() - new Date(a.order_date).getTime());
-          localStorage.setItem('veoma_local_orders', JSON.stringify(list));
-          return list;
-        } catch {
-          const raw = localStorage.getItem('veoma_local_orders');
-          return raw ? JSON.parse(raw) : [];
+        const res = await api.get('/api/orders', { params: filters });
+        try { localStorage.setItem('veoma_local_orders', JSON.stringify(res.data)); } catch {}
+        return res.data;
+      },
+      async () => {
+        const raw = localStorage.getItem('veoma_local_orders');
+        const cached: Order[] = raw ? JSON.parse(raw) : [];
+
+        const bgSync = getDocs(collection(db, 'orders'))
+          .then((snap) => {
+            const list: Order[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Order));
+            list.sort((a, b) => new Date(b.order_date).getTime() - new Date(a.order_date).getTime());
+            try { localStorage.setItem('veoma_local_orders', JSON.stringify(list)); } catch {}
+            return list;
+          })
+          .catch(() => cached);
+
+        if (cached && cached.length > 0) {
+          bgSync.catch(() => {});
+          return cached;
         }
+        return await bgSync;
       }
     );
   },
@@ -678,14 +699,29 @@ export const apiClient = {
   // Expenses
   listExpenses: async (filters?: any): Promise<DailyExpense[]> => {
     return safeApiCall(
-      async () => (await api.get('/api/expenses', { params: filters })).data,
       async () => {
-        try {
-          const snap = await getDocs(collection(db, 'expenses'));
-          return snap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyExpense));
-        } catch {
-          return [];
+        const res = await api.get('/api/expenses', { params: filters });
+        try { localStorage.setItem('veoma_local_expenses', JSON.stringify(res.data)); } catch {}
+        return res.data;
+      },
+      async () => {
+        const raw = localStorage.getItem('veoma_local_expenses');
+        const cached: DailyExpense[] = raw ? JSON.parse(raw) : [];
+
+        const bgSync = getDocs(collection(db, 'expenses'))
+          .then((snap) => {
+            const list: DailyExpense[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyExpense));
+            list.sort((a, b) => new Date(b.expense_date).getTime() - new Date(a.expense_date).getTime());
+            try { localStorage.setItem('veoma_local_expenses', JSON.stringify(list)); } catch {}
+            return list;
+          })
+          .catch(() => cached);
+
+        if (cached && cached.length > 0) {
+          bgSync.catch(() => {});
+          return cached;
         }
+        return await bgSync;
       }
     );
   },
@@ -940,14 +976,19 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.get('/api/reports/dashboard', { params: { filter_type: filterType, start_date: startDate, end_date: endDate } })).data,
       async () => {
-        let orders: Order[] = [];
-        try {
-          const snap = await getDocs(collection(db, 'orders'));
-          orders = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Order));
-        } catch {
-          const raw = localStorage.getItem('veoma_local_orders');
-          orders = raw ? JSON.parse(raw) : [];
+        // Fast local calculation so dashboard renders in milliseconds
+        const raw = localStorage.getItem('veoma_local_orders');
+        let orders: Order[] = raw ? JSON.parse(raw) : [];
+
+        // Async sync from Firestore if local cache is empty
+        if (orders.length === 0) {
+          try {
+            const snap = await getDocs(collection(db, 'orders'));
+            orders = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Order));
+            try { localStorage.setItem('veoma_local_orders', JSON.stringify(orders)); } catch {}
+          } catch {}
         }
+
         const rev = orders.reduce((s, o) => s + (Number(o.agreed_selling_price) || 0), 0);
         const profit = orders.reduce((s, o) => s + (Number(o.gross_profit) || 0), 0);
         return {

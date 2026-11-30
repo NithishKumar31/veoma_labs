@@ -1,21 +1,29 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { Layout } from './components/Layout';
 import { LoginModal } from './components/LoginModal';
 import { DashboardView } from './components/DashboardView';
-import { OrdersView } from './components/OrdersView';
-import { CustomersView } from './components/CustomersView';
-import { ExpensesView } from './components/ExpensesView';
-import { WorkshopsView } from './components/WorkshopsView';
-import { InventoryView } from './components/InventoryView';
-import { PrintersView } from './components/PrintersView';
-import { GSTView } from './components/GSTView';
-import { FinanceView } from './components/FinanceView';
-import { ReportsView } from './components/ReportsView';
-import { UserManagementView } from './components/UserManagementView';
-import { AuditLogsView } from './components/AuditLogsView';
-import { SettingsView } from './components/SettingsView';
-import { CreateOrderModal } from './components/CreateOrderModal';
 import { User } from './types';
+
+// Lazy-loaded on-demand for maximum initial loading speed & instant page transitions
+const OrdersView = lazy(() => import('./components/OrdersView').then((m) => ({ default: m.OrdersView })));
+const CustomersView = lazy(() => import('./components/CustomersView').then((m) => ({ default: m.CustomersView })));
+const ExpensesView = lazy(() => import('./components/ExpensesView').then((m) => ({ default: m.ExpensesView })));
+const WorkshopsView = lazy(() => import('./components/WorkshopsView').then((m) => ({ default: m.WorkshopsView })));
+const InventoryView = lazy(() => import('./components/InventoryView').then((m) => ({ default: m.InventoryView })));
+const PrintersView = lazy(() => import('./components/PrintersView').then((m) => ({ default: m.PrintersView })));
+const GSTView = lazy(() => import('./components/GSTView').then((m) => ({ default: m.GSTView })));
+const FinanceView = lazy(() => import('./components/FinanceView').then((m) => ({ default: m.FinanceView })));
+const ReportsView = lazy(() => import('./components/ReportsView').then((m) => ({ default: m.ReportsView })));
+const UserManagementView = lazy(() => import('./components/UserManagementView').then((m) => ({ default: m.UserManagementView })));
+const AuditLogsView = lazy(() => import('./components/AuditLogsView').then((m) => ({ default: m.AuditLogsView })));
+const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const CreateOrderModal = lazy(() => import('./components/CreateOrderModal').then((m) => ({ default: m.CreateOrderModal })));
+
+const ViewFallback = () => (
+  <div className="flex items-center justify-center p-12 text-slate-400">
+    <div className="w-7 h-7 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+  </div>
+);
 
 export function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -76,56 +84,63 @@ export function App() {
         onOpenQuickExpense={() => setQuickExpenseModalOpen(true)}
         onNavigateToCustomerRegistry={handleNavigateToCustomerRegistry}
       >
-        {activeTab === 'dashboard' && <DashboardView />}
-        {activeTab === 'orders' && (
-          <OrdersView
-            currentUser={currentUser}
-            onOpenCreateOrder={() => setCreateOrderModalOpen(true)}
-            onNavigateToCustomerRegistry={handleNavigateToCustomerRegistry}
+        <Suspense fallback={<ViewFallback />}>
+          {activeTab === 'dashboard' && <DashboardView />}
+          {activeTab === 'orders' && (
+            <OrdersView
+              currentUser={currentUser}
+              onOpenCreateOrder={() => setCreateOrderModalOpen(true)}
+              onNavigateToCustomerRegistry={handleNavigateToCustomerRegistry}
+            />
+          )}
+          {activeTab === 'customers' && (
+            <CustomersView
+              initialOpenRegister={openCustomerModal}
+              onRegisterClosed={() => setOpenCustomerModal(false)}
+              onNavigateToOrders={() => setActiveTab('orders')}
+            />
+          )}
+          {activeTab === 'expenses' && (
+            <ExpensesView
+              currentUser={currentUser}
+              isQuickModalOpen={quickExpenseModalOpen}
+              onCloseQuickModal={() => setQuickExpenseModalOpen(false)}
+            />
+          )}
+          {activeTab === 'workshops' && <WorkshopsView />}
+          {activeTab === 'inventory' && <InventoryView currentUser={currentUser} />}
+          {activeTab === 'printers' && <PrintersView currentUser={currentUser} />}
+          {activeTab === 'gst' && <GSTView />}
+          {activeTab === 'finance' && <FinanceView currentUser={currentUser} />}
+          {activeTab === 'reports' && <ReportsView />}
+          {activeTab === 'users' && <UserManagementView />}
+          {activeTab === 'audit' && <AuditLogsView />}
+          {activeTab === 'settings' && <SettingsView />}
+        </Suspense>
+      </Layout>
+
+      {/* Global Order Creation Modal */}
+      <Suspense fallback={null}>
+        {createOrderModalOpen && (
+          <CreateOrderModal
+            isOpen={createOrderModalOpen}
+            onClose={() => setCreateOrderModalOpen(false)}
+            onOrderCreated={() => {
+              setActiveTab('orders');
+            }}
           />
         )}
-        {activeTab === 'customers' && (
-          <CustomersView
-            initialOpenRegister={openCustomerModal}
-            onRegisterClosed={() => setOpenCustomerModal(false)}
-            onNavigateToOrders={() => setActiveTab('orders')}
-          />
-        )}
-        {activeTab === 'expenses' && (
+      </Suspense>
+
+      {/* Global Quick Expense Modal if not on expenses tab */}
+      {activeTab !== 'expenses' && quickExpenseModalOpen && (
+        <Suspense fallback={null}>
           <ExpensesView
             currentUser={currentUser}
             isQuickModalOpen={quickExpenseModalOpen}
             onCloseQuickModal={() => setQuickExpenseModalOpen(false)}
           />
-        )}
-        {activeTab === 'workshops' && <WorkshopsView />}
-        {activeTab === 'inventory' && <InventoryView currentUser={currentUser} />}
-        {activeTab === 'printers' && <PrintersView currentUser={currentUser} />}
-        {activeTab === 'gst' && <GSTView />}
-        {activeTab === 'finance' && <FinanceView currentUser={currentUser} />}
-        {activeTab === 'reports' && <ReportsView />}
-        {activeTab === 'users' && <UserManagementView />}
-        {activeTab === 'audit' && <AuditLogsView />}
-        {activeTab === 'settings' && <SettingsView />}
-      </Layout>
-
-      {/* Global Order Creation Modal */}
-      <CreateOrderModal
-        isOpen={createOrderModalOpen}
-        onClose={() => setCreateOrderModalOpen(false)}
-        onOrderCreated={() => {
-          // If on orders tab, it will refresh or navigate
-          setActiveTab('orders');
-        }}
-      />
-
-      {/* Global Quick Expense Modal if not on expenses tab */}
-      {activeTab !== 'expenses' && (
-        <ExpensesView
-          currentUser={currentUser}
-          isQuickModalOpen={quickExpenseModalOpen}
-          onCloseQuickModal={() => setQuickExpenseModalOpen(false)}
-        />
+        </Suspense>
       )}
     </>
   );
