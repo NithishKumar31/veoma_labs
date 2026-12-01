@@ -34,6 +34,34 @@ api.interceptors.response.use(
 
 const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
 
+const LOCAL_DATA_KEYS = [
+  'veoma_local_orders',
+  'veoma_local_customers',
+  'veoma_local_expenses',
+  'veoma_local_inventory'
+];
+
+const DATA_CACHE_VERSION = 'v2_clean_20261201';
+
+export function clearLocalDataCaches() {
+  if (typeof window === 'undefined') return;
+  for (const key of LOCAL_DATA_KEYS) {
+    try {
+      localStorage.removeItem(key);
+    } catch {}
+  }
+}
+
+// Automatically flush stale pre-reset browser caches on first load after full data wipe
+if (typeof window !== 'undefined') {
+  try {
+    if (localStorage.getItem('veoma_cache_version') !== DATA_CACHE_VERSION) {
+      clearLocalDataCaches();
+      localStorage.setItem('veoma_cache_version', DATA_CACHE_VERSION);
+    }
+  } catch {}
+}
+
 /**
  * Safely calls an API endpoint; falls back to Firebase Cloud Firestore / local storage
  * when deployed on GitHub Pages or when local FastAPI server is offline.
@@ -65,13 +93,6 @@ const DEFAULT_PRINTERS: Printer[] = [
   { id: 'p2', name: 'Bambu Lab A1 Mini', model: 'A1 Mini', technology: 'FDM', purchase_cost: 28000, status: 'ACTIVE' },
   { id: 'p3', name: 'Creality Ender 3 S1 Pro', model: 'Ender 3 S1 Pro', technology: 'FDM', purchase_cost: 32000, status: 'ACTIVE' },
   { id: 'p4', name: 'Anycubic Photon Mono 4', model: 'Photon Mono 4', technology: 'RESIN', purchase_cost: 25000, status: 'ACTIVE' }
-];
-
-const DEFAULT_INVENTORY: InventoryItem[] = [
-  { id: 'i1', material_type: 'PLA', brand: 'Bambu Lab', colour: 'Black', spool_weight_grams: 1000, current_stock_grams: 4500, min_threshold_grams: 2000, avg_cost_per_gram: 1.6, is_active: true, updated_at: new Date().toISOString() },
-  { id: 'i2', material_type: 'PLA', brand: 'Bambu Lab', colour: 'White', spool_weight_grams: 1000, current_stock_grams: 3000, min_threshold_grams: 2000, avg_cost_per_gram: 1.6, is_active: true, updated_at: new Date().toISOString() },
-  { id: 'i3', material_type: 'PETG', brand: 'eSun', colour: 'Grey', spool_weight_grams: 1000, current_stock_grams: 2000, min_threshold_grams: 1000, avg_cost_per_gram: 1.4, is_active: true, updated_at: new Date().toISOString() },
-  { id: 'i4', material_type: 'RESIN', brand: 'Anycubic', colour: 'Grey', spool_weight_grams: 1000, current_stock_grams: 2000, min_threshold_grams: 1000, avg_cost_per_gram: 2.2, is_active: true, updated_at: new Date().toISOString() }
 ];
 
 export const apiClient = {
@@ -605,8 +626,25 @@ export const apiClient = {
   // Inventory
   listInventory: async (materialType?: string): Promise<InventoryItem[]> => {
     return safeApiCall(
-      async () => (await api.get('/api/inventory', { params: { material_type: materialType } })).data,
-      () => DEFAULT_INVENTORY
+      async () => {
+        const res = await api.get('/api/inventory', { params: { material_type: materialType } });
+        if (!materialType) {
+          try { localStorage.setItem('veoma_local_inventory', JSON.stringify(res.data)); } catch {}
+        }
+        return res.data;
+      },
+      async () => {
+        try {
+          const snap = await getDocs(collection(db, 'inventory'));
+          const list: InventoryItem[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as InventoryItem));
+          try { localStorage.setItem('veoma_local_inventory', JSON.stringify(list)); } catch {}
+          return materialType ? list.filter((i) => i.material_type === materialType) : list;
+        } catch {
+          const raw = localStorage.getItem('veoma_local_inventory');
+          const list: InventoryItem[] = raw ? JSON.parse(raw) : [];
+          return materialType ? list.filter((i) => i.material_type === materialType) : list;
+        }
+      }
     );
   },
 
@@ -1114,5 +1152,35 @@ export const apiClient = {
       console.error('Manual Firestore sync error:', err);
       throw err;
     }
+  },
+
+  clearAllData: async () => {
+    // 1. Clear local backend database (if online)
+    if (!isGitHubPages) {
+      try {
+        await api.post('/api/backup/clear-all-data');
+      } catch (err) {
+        console.warn('Backend clear-all-data skipped or failed:', err);
+      }
+    }
+
+    // 2. Clear Firebase Cloud Firestore business collections
+    const collectionsToClear = [
+      'orders', 'customers', 'expenses', 'inventory',
+      'workshops', 'employees', 'salaries', 'rent', 'recurring', 'audit_logs'
+    ];
+    for (const colName of collectionsToClear) {
+      try {
+        const snap = await getDocs(collection(db, colName));
+        await Promise.all(snap.docs.map((d) => deleteDoc(doc(db, colName, d.id))));
+      } catch (err) {
+        console.warn(`Failed clearing Firestore collection ${colName}:`, err);
+      }
+    }
+
+    // 3. Clear browser localStorage data caches
+    clearLocalDataCaches();
+
+    return { success: true };
   }
 };
