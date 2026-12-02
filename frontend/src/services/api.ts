@@ -9,7 +9,7 @@ import { collection, doc, setDoc, getDocs, getDoc, deleteDoc } from 'firebase/fi
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '',
-  timeout: 3000, // 3s timeout prevents hanging on offline/slow servers
+  timeout: 3000,
 });
 
 api.interceptors.request.use((config) => {
@@ -34,32 +34,24 @@ api.interceptors.response.use(
 
 const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
 
-const LOCAL_DATA_KEYS = [
-  'veoma_local_orders',
-  'veoma_local_customers',
-  'veoma_local_expenses',
-  'veoma_local_inventory'
-];
-
-const DATA_CACHE_VERSION = 'v2_clean_20261201';
-
-export function clearLocalDataCaches() {
-  if (typeof window === 'undefined') return;
-  for (const key of LOCAL_DATA_KEYS) {
-    try {
-      localStorage.removeItem(key);
-    } catch {}
+/**
+ * Recursively strips `undefined` values from objects/arrays before writing to Firestore,
+ * since Firestore `setDoc` throws on any `undefined` field value.
+ */
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
   }
-}
-
-// Automatically flush stale pre-reset browser caches on first load after full data wipe
-if (typeof window !== 'undefined') {
-  try {
-    if (localStorage.getItem('veoma_cache_version') !== DATA_CACHE_VERSION) {
-      clearLocalDataCaches();
-      localStorage.setItem('veoma_cache_version', DATA_CACHE_VERSION);
+  if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
+    const cleaned: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) {
+        cleaned[k] = stripUndefined(v);
+      }
     }
-  } catch {}
+    return cleaned as T;
+  }
+  return value;
 }
 
 /**
@@ -73,9 +65,12 @@ async function safeApiCall<T>(apiFn: () => Promise<T>, fallbackFn: () => T | Pro
   }
   try {
     return await apiFn();
-  } catch {
-    // Fall back immediately on server offline, timeout, network error, or HTTP error
-    return await fallbackFn();
+  } catch (err: any) {
+    const isProxyDown = err.response && err.response.status >= 500 && !err.response.data?.detail;
+    if (!err.response || err.response.status === 404 || err.response.status === 405 || isProxyDown || err.message?.includes('Network Error')) {
+      return await fallbackFn();
+    }
+    throw err;
   }
 }
 
@@ -94,6 +89,89 @@ const DEFAULT_PRINTERS: Printer[] = [
   { id: 'p3', name: 'Creality Ender 3 S1 Pro', model: 'Ender 3 S1 Pro', technology: 'FDM', purchase_cost: 32000, status: 'ACTIVE' },
   { id: 'p4', name: 'Anycubic Photon Mono 4', model: 'Photon Mono 4', technology: 'RESIN', purchase_cost: 25000, status: 'ACTIVE' }
 ];
+
+const roundMoney = (val: number) => Math.round((Number(val) || 0) * 100) / 100;
+
+function calculateOrderCostsFallback(data: any) {
+  let baseProdTotal = 0;
+  let postProcTotal = 0;
+
+  const calculatedItems = (data.production_items || []).map((item: any, idx: number) => {
+    const matType = String(item.material_type || 'PLA').toUpperCase().trim();
+    const rateRecord = DEFAULT_MATERIAL_RATES.find((r) => r.material_type === matType);
+    const baseRate = rateRecord ? rateRecord.base_rate_per_gram : 2.0;
+    const postRate = rateRecord ? rateRecord.post_processing_rate_per_gram : 1.0;
+
+    const weight = Number(item.model_weight_grams) || 0;
+    const wastagePct = item.wastage_percentage !== undefined ? Number(item.wastage_percentage) : 10;
+    const totalEstimated = roundMoney(weight * (1 + wastagePct / 100));
+    const prodCost = roundMoney(totalEstimated * baseRate);
+    const postCost = item.post_processing_required ? roundMoney(totalEstimated * postRate) : 0;
+
+    baseProdTotal += prodCost;
+    postProcTotal += postCost;
+
+    return {
+      id: item.id || `pitem-${Date.now()}-${idx}`,
+      printer_id: item.printer_id || undefined,
+      material_type: matType,
+      model_weight_grams: weight,
+      wastage_percentage: wastagePct,
+      total_estimated_grams: totalEstimated,
+      base_rate_per_gram: baseRate,
+      post_processing_rate_per_gram: postRate,
+      post_processing_required: !!item.post_processing_required,
+      production_cost: prodCost,
+      post_processing_cost: postCost,
+      printing_hours: item.printing_hours !== undefined ? Number(item.printing_hours) : undefined,
+      notes: item.notes || undefined
+    };
+  });
+
+  const desCost = data.designing_required ? Number(data.designing_cost) || 0 : 0;
+  const courier = Number(data.courier_charge) || 0;
+  const packing = Number(data.packing_cost) || 0;
+  const other = Number(data.other_direct_costs) || 0;
+
+  const totalDirectCost = roundMoney(baseProdTotal + postProcTotal + desCost + courier + packing + other);
+
+  return {
+    calculatedItems,
+    base_production_cost: roundMoney(baseProdTotal),
+    post_processing_cost: roundMoney(postProcTotal),
+    total_direct_cost: totalDirectCost
+  };
+}
+
+async function getFallbackOrderById(id: string): Promise<Order | null> {
+  try {
+    const snap = await getDoc(doc(db, 'orders', id));
+    if (snap.exists()) return { id: snap.id, ...snap.data() } as Order;
+  } catch {}
+  const raw = localStorage.getItem('veoma_local_orders');
+  const list: Order[] = raw ? JSON.parse(raw) : [];
+  return list.find((o) => o.id === id || o.order_id === id) || null;
+}
+
+async function persistFallbackOrder(order: Order): Promise<void> {
+  let synced = false;
+  try {
+    await setDoc(doc(db, 'orders', order.id), stripUndefined(order), { merge: true });
+    synced = true;
+  } catch (e) {
+    console.warn('Firestore order write error:', e);
+  }
+  const raw = localStorage.getItem('veoma_local_orders');
+  const list: any[] = raw ? JSON.parse(raw) : [];
+  const stored = synced ? stripUndefined(order) : { ...stripUndefined(order), _local_only: true };
+  const idx = list.findIndex((o) => o.id === order.id || o.order_id === order.order_id);
+  if (idx !== -1) {
+    list[idx] = stored;
+  } else {
+    list.unshift(stored);
+  }
+  localStorage.setItem('veoma_local_orders', JSON.stringify(list));
+}
 
 export const apiClient = {
   // Auth
@@ -198,37 +276,26 @@ export const apiClient = {
   // Customers (with Firebase Cloud Firestore Sync)
   listCustomers: async (search?: string): Promise<Customer[]> => {
     return safeApiCall(
+      async () => (await api.get('/api/customers', { params: { search } })).data,
       async () => {
-        const res = await api.get('/api/customers', { params: { search } });
-        if (!search) {
-          try { localStorage.setItem('veoma_local_customers', JSON.stringify(res.data)); } catch {}
+        try {
+          const snap = await getDocs(collection(db, 'customers'));
+          const list: Customer[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Customer));
+          localStorage.setItem('veoma_local_customers', JSON.stringify(list));
+          if (search) {
+            const s = search.toLowerCase();
+            return list.filter((c) => c.name.toLowerCase().includes(s) || c.phone.includes(s));
+          }
+          return list;
+        } catch {
+          const raw = localStorage.getItem('veoma_local_customers');
+          let list: Customer[] = raw ? JSON.parse(raw) : [];
+          if (search) {
+            const s = search.toLowerCase();
+            list = list.filter((c) => c.name.toLowerCase().includes(s) || c.phone.includes(s));
+          }
+          return list;
         }
-        return res.data;
-      },
-      async () => {
-        const raw = localStorage.getItem('veoma_local_customers');
-        let cached: Customer[] = raw ? JSON.parse(raw) : [];
-
-        const bgSync = getDocs(collection(db, 'customers'))
-          .then((snap) => {
-            const list: Customer[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Customer));
-            try { localStorage.setItem('veoma_local_customers', JSON.stringify(list)); } catch {}
-            return list;
-          })
-          .catch(() => cached);
-
-        const filterList = (list: Customer[]) => {
-          if (!search) return list;
-          const s = search.toLowerCase();
-          return list.filter((c) => c.name?.toLowerCase().includes(s) || (c.phone && c.phone.includes(s)));
-        };
-
-        if (cached && cached.length > 0) {
-          bgSync.catch(() => {});
-          return filterList(cached);
-        }
-        const fresh = await bgSync;
-        return filterList(fresh);
       }
     );
   },
@@ -258,7 +325,7 @@ export const apiClient = {
           created_at: new Date().toISOString()
         };
         try {
-          await setDoc(doc(db, 'customers', newCust.id), newCust);
+          await setDoc(doc(db, 'customers', newCust.id), stripUndefined(newCust));
         } catch (e) {
           console.warn('Firestore customer write error:', e);
         }
@@ -331,29 +398,54 @@ export const apiClient = {
   // Orders (with Firebase Cloud Firestore Sync)
   listOrders: async (filters?: any): Promise<Order[]> => {
     return safeApiCall(
+      async () => (await api.get('/api/orders', { params: filters })).data,
       async () => {
-        const res = await api.get('/api/orders', { params: filters });
-        try { localStorage.setItem('veoma_local_orders', JSON.stringify(res.data)); } catch {}
-        return res.data;
-      },
-      async () => {
-        const raw = localStorage.getItem('veoma_local_orders');
-        const cached: Order[] = raw ? JSON.parse(raw) : [];
+        let list: Order[] = [];
+        const rawLocal = localStorage.getItem('veoma_local_orders');
+        const localList: any[] = rawLocal ? JSON.parse(rawLocal) : [];
+        const unsyncedLocal = localList.filter((o) => o._local_only);
 
-        const bgSync = getDocs(collection(db, 'orders'))
-          .then((snap) => {
-            const list: Order[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Order));
-            list.sort((a, b) => new Date(b.order_date).getTime() - new Date(a.order_date).getTime());
-            try { localStorage.setItem('veoma_local_orders', JSON.stringify(list)); } catch {}
-            return list;
-          })
-          .catch(() => cached);
-
-        if (cached && cached.length > 0) {
-          bgSync.catch(() => {});
-          return cached;
+        try {
+          const snap = await getDocs(collection(db, 'orders'));
+          list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Order));
+          // Retry syncing any locally-created orders that failed earlier and keep them visible
+          for (const pending of unsyncedLocal) {
+            if (!list.some((o) => o.id === pending.id)) {
+              const { _local_only, ...cleanOrder } = pending;
+              list.push(cleanOrder as Order);
+              setDoc(doc(db, 'orders', cleanOrder.id), stripUndefined(cleanOrder), { merge: true }).catch(() => {});
+            }
+          }
+          list.sort((a, b) => new Date(b.order_date).getTime() - new Date(a.order_date).getTime());
+          localStorage.setItem('veoma_local_orders', JSON.stringify(list));
+        } catch {
+          list = localList;
         }
-        return await bgSync;
+
+        if (filters) {
+          if (filters.search) {
+            const s = String(filters.search).toLowerCase();
+            list = list.filter((o) =>
+              o.order_id?.toLowerCase().includes(s) ||
+              o.model_name?.toLowerCase().includes(s) ||
+              o.customer_name?.toLowerCase().includes(s) ||
+              o.customer_phone?.toLowerCase().includes(s)
+            );
+          }
+          if (filters.order_status) {
+            list = list.filter((o) => o.order_status === filters.order_status);
+          }
+          if (filters.payment_status) {
+            list = list.filter((o) => o.payment_status === filters.payment_status);
+          }
+          if (filters.customer_id) {
+            list = list.filter((o) => o.customer_id === filters.customer_id);
+          }
+          if (filters.gst_applicable !== undefined) {
+            list = list.filter((o) => Boolean(o.gst_applicable) === Boolean(filters.gst_applicable));
+          }
+        }
+        return list;
       }
     );
   },
@@ -362,13 +454,7 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.get(`/api/orders/${id}`)).data,
       async () => {
-        try {
-          const snap = await getDoc(doc(db, 'orders', id));
-          if (snap.exists()) return { id: snap.id, ...snap.data() } as Order;
-        } catch {}
-        const raw = localStorage.getItem('veoma_local_orders');
-        const list: Order[] = raw ? JSON.parse(raw) : [];
-        const found = list.find((o) => o.id === id || o.order_id === id);
+        const found = await getFallbackOrderById(id);
         if (found) return found;
         throw new Error('Order not found');
       }
@@ -379,8 +465,30 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.post('/api/orders/suggest-price', data)).data,
       () => {
-        const cost = Number(data.total_direct_cost) || 100;
-        return { suggested_price: Math.round(cost * 1.5) };
+        const calc = calculateOrderCostsFallback(data);
+        const totalCost = calc.total_direct_cost;
+        let suggested = totalCost;
+
+        if (data.target_profit_amount !== undefined && data.target_profit_amount !== null && data.target_profit_amount !== '') {
+          suggested = roundMoney(totalCost + Number(data.target_profit_amount));
+        } else if (data.target_profit_margin_pct !== undefined && data.target_profit_margin_pct !== null && data.target_profit_margin_pct !== '') {
+          const margin = Number(data.target_profit_margin_pct);
+          suggested = margin < 100 ? roundMoney(totalCost / (1 - margin / 100)) : roundMoney(totalCost * 2);
+        } else {
+          suggested = roundMoney(totalCost * 1.4);
+        }
+
+        const estimatedProfit = roundMoney(suggested - totalCost);
+        const estimatedMargin = suggested > 0 ? roundMoney((estimatedProfit / suggested) * 100) : 0;
+
+        return {
+          base_production_cost: calc.base_production_cost,
+          post_processing_cost: calc.post_processing_cost,
+          total_direct_cost: totalCost,
+          suggested_selling_price: suggested,
+          estimated_profit: estimatedProfit,
+          estimated_margin_pct: estimatedMargin
+        };
       }
     );
   },
@@ -390,75 +498,153 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/orders', order);
         try {
-          await setDoc(doc(db, 'orders', String(res.data.id)), res.data, { merge: true });
+          await setDoc(doc(db, 'orders', String(res.data.id)), stripUndefined(res.data), { merge: true });
         } catch (e) {
           console.warn('Firestore order sync:', e);
         }
         return res.data;
       },
       async () => {
+        // Resolve existing customer or create a new customer record
+        let resolvedCustomer: Customer | null = null;
+        const rawCusts = localStorage.getItem('veoma_local_customers');
+        const localCusts: Customer[] = rawCusts ? JSON.parse(rawCusts) : [];
+
+        if (order.customer_id) {
+          resolvedCustomer = localCusts.find((c) => c.id === order.customer_id) || null;
+          if (!resolvedCustomer) {
+            try {
+              const custSnap = await getDoc(doc(db, 'customers', String(order.customer_id)));
+              if (custSnap.exists()) {
+                resolvedCustomer = { id: custSnap.id, ...custSnap.data() } as Customer;
+              }
+            } catch {}
+          }
+        } else if (order.customer_name && order.customer_phone) {
+          const cleanPhone = String(order.customer_phone).trim();
+          resolvedCustomer = localCusts.find((c) => c.phone === cleanPhone) || null;
+          if (!resolvedCustomer) {
+            const cleanGstin = order.customer_gstin ? String(order.customer_gstin).trim().toUpperCase() : undefined;
+            resolvedCustomer = {
+              id: 'cust-' + Date.now(),
+              customer_code: 'CUST-' + Math.floor(1000 + Math.random() * 9000),
+              name: String(order.customer_name).trim(),
+              phone: cleanPhone,
+              email: order.customer_email || undefined,
+              address: order.customer_address || undefined,
+              gstin: cleanGstin,
+              customer_type: cleanGstin ? 'BUSINESS' : 'INDIVIDUAL',
+              created_at: new Date().toISOString()
+            };
+            try {
+              await setDoc(doc(db, 'customers', resolvedCustomer.id), stripUndefined(resolvedCustomer));
+            } catch (e) {
+              console.warn('Firestore inline customer write error:', e);
+            }
+            localCusts.push(resolvedCustomer);
+            localStorage.setItem('veoma_local_customers', JSON.stringify(localCusts));
+          }
+        }
+
+        const calc = calculateOrderCostsFallback(order);
         const price = Number(order.agreed_selling_price) || 0;
         const courier = Number(order.courier_charge) || 0;
         const isGst = !!order.gst_applicable;
         const gstRate = Number(order.gst_rate) || 18;
-        const gstAmount = isGst ? (price * gstRate) / 100 : 0;
-        const total = price + gstAmount + courier;
+        const placeOfSupply = order.place_of_supply || 'Tamil Nadu';
+        const posLower = placeOfSupply.trim().toLowerCase();
+        const isIntraState = posLower === 'tamil nadu' || posLower.includes('tamil') || posLower === '33';
+
+        let cgst = 0;
+        let sgst = 0;
+        let igst = 0;
+        if (isGst && price > 0) {
+          if (isIntraState) {
+            cgst = roundMoney((price * (gstRate / 2)) / 100);
+            sgst = roundMoney((price * (gstRate / 2)) / 100);
+          } else {
+            igst = roundMoney((price * gstRate) / 100);
+          }
+        }
+
+        const totalInvoice = roundMoney(price + cgst + sgst + igst);
+        const grossProfit = roundMoney(price - calc.total_direct_cost);
+        const marginPct = price > 0 ? roundMoney((grossProfit / price) * 100) : 0;
+
+        const nowIso = new Date().toISOString();
+        const ordId = 'ord-' + Date.now();
+        const orderCode = `VOM-ORD-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+        const payments: any[] = [];
+        let totalPaid = 0;
+        if (order.initial_payment && Number(order.initial_payment.amount) > 0) {
+          const advAmt = roundMoney(Number(order.initial_payment.amount));
+          totalPaid = advAmt;
+          payments.push({
+            id: 'pay-' + Date.now(),
+            order_id: ordId,
+            payment_code: `PAY-${orderCode}-01`,
+            amount: advAmt,
+            payment_date: nowIso,
+            payment_method: order.initial_payment.payment_method || 'UPI',
+            transaction_ref: order.initial_payment.transaction_ref || undefined,
+            notes: order.initial_payment.notes || undefined,
+            created_at: nowIso
+          });
+        }
+
+        const remainingBalance = roundMoney(Math.max(0, totalInvoice - totalPaid));
+        const paymentStatus: Order['payment_status'] =
+          totalPaid >= totalInvoice && totalInvoice > 0
+            ? 'FULLY_PAID'
+            : totalPaid > 0
+              ? 'PARTIALLY_PAID'
+              : 'UNPAID';
 
         const newOrd: Order = {
-          id: 'ord-' + Date.now(),
-          order_id: `ORD-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-          customer_id: order.customer_id || 'cust-1',
-          customer_name: order.customer_name || 'Customer',
-          customer_phone: order.customer_phone || '',
-          customer_gstin: order.customer_gstin,
-          order_date: new Date().toISOString(),
-          expected_delivery_date: order.expected_delivery_date,
+          id: ordId,
+          order_id: orderCode,
+          customer_id: resolvedCustomer?.id || order.customer_id || 'cust-walkin',
+          customer_name: resolvedCustomer?.name || order.customer_name || 'Walk-in Customer',
+          customer_phone: resolvedCustomer?.phone || order.customer_phone || '',
+          customer_gstin: order.customer_gstin || resolvedCustomer?.gstin || undefined,
+          order_date: nowIso,
+          expected_delivery_date: order.expected_delivery_date || undefined,
           model_name: order.model_name || '3D Print Job',
-          image_url: order.image_url,
-          description: order.description,
+          image_url: order.image_url || undefined,
+          description: order.description || undefined,
           quantity: Number(order.quantity) || 1,
           order_status: 'PENDING',
           designing_required: !!order.designing_required,
-          designing_cost: Number(order.designing_cost) || 0,
+          designing_cost: order.designing_required ? Number(order.designing_cost) || 0 : 0,
           courier_charge: courier,
           packing_cost: Number(order.packing_cost) || 0,
           other_direct_costs: Number(order.other_direct_costs) || 0,
-          base_production_cost: 150,
-          post_processing_cost: 50,
-          total_direct_cost: 200,
+          base_production_cost: calc.base_production_cost,
+          post_processing_cost: calc.post_processing_cost,
+          total_direct_cost: calc.total_direct_cost,
           agreed_selling_price: price,
-          gross_profit: Math.max(0, price - 200),
-          profit_margin_pct: price > 0 ? Math.round(((price - 200) / price) * 100) : 0,
+          gross_profit: grossProfit,
+          profit_margin_pct: marginPct,
           gst_applicable: isGst,
-          place_of_supply: order.place_of_supply || 'Tamil Nadu',
+          place_of_supply: placeOfSupply,
           taxable_value: price,
           gst_rate: gstRate,
-          cgst_amount: isGst ? gstAmount / 2 : 0,
-          sgst_amount: isGst ? gstAmount / 2 : 0,
-          igst_amount: 0,
-          total_invoice_amount: total,
-          invoice_number: `INV-2026-${Math.floor(10000 + Math.random() * 90000)}`,
-          payment_status: 'UNPAID',
-          total_paid: 0,
-          remaining_balance: total,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          production_items: order.production_items || [],
-          payments: []
+          cgst_amount: cgst,
+          sgst_amount: sgst,
+          igst_amount: igst,
+          total_invoice_amount: totalInvoice,
+          invoice_number: isGst ? `INV-${orderCode}` : undefined,
+          payment_status: paymentStatus,
+          total_paid: totalPaid,
+          remaining_balance: remainingBalance,
+          created_at: nowIso,
+          updated_at: nowIso,
+          production_items: calc.calculatedItems,
+          payments
         };
 
-        // Save to Firebase Cloud Firestore
-        try {
-          await setDoc(doc(db, 'orders', newOrd.id), newOrd);
-        } catch (e) {
-          console.warn('Firestore order write error:', e);
-        }
-
-        // Cache locally
-        const raw = localStorage.getItem('veoma_local_orders');
-        const list: Order[] = raw ? JSON.parse(raw) : [];
-        list.unshift(newOrd);
-        localStorage.setItem('veoma_local_orders', JSON.stringify(list));
+        await persistFallbackOrder(newOrd);
         return newOrd;
       }
     );
@@ -469,24 +655,20 @@ export const apiClient = {
       async () => {
         const res = await api.patch(`/api/orders/${id}/status`, { order_status: status, notes });
         try {
-          await setDoc(doc(db, 'orders', String(id)), { order_status: status, updated_at: new Date().toISOString() }, { merge: true });
+          await setDoc(doc(db, 'orders', String(id)), stripUndefined({ order_status: status, updated_at: new Date().toISOString() }), { merge: true });
         } catch {}
         return res.data;
       },
       async () => {
-        try {
-          await setDoc(doc(db, 'orders', id), { order_status: status, updated_at: new Date().toISOString() }, { merge: true });
-        } catch {}
-        const raw = localStorage.getItem('veoma_local_orders');
-        const list: Order[] = raw ? JSON.parse(raw) : [];
-        const idx = list.findIndex((o) => o.id === id || o.order_id === id);
-        if (idx !== -1) {
-          list[idx].order_status = status;
-          list[idx].updated_at = new Date().toISOString();
-          localStorage.setItem('veoma_local_orders', JSON.stringify(list));
-          return list[idx];
+        const existing = await getFallbackOrderById(id);
+        if (!existing) throw new Error('Order not found');
+        existing.order_status = status;
+        existing.updated_at = new Date().toISOString();
+        if (notes) {
+          existing.production_notes = `${existing.production_notes || ''}\n${notes}`.trim();
         }
-        throw new Error('Order not found');
+        await persistFallbackOrder(existing);
+        return existing;
       }
     );
   },
@@ -496,48 +678,58 @@ export const apiClient = {
       async () => {
         const res = await api.post(`/api/orders/${orderId}/payments`, payment);
         try {
-          await setDoc(doc(db, 'orders', String(orderId)), {
+          await setDoc(doc(db, 'orders', String(orderId)), stripUndefined({
             payment_status: res.data?.payment_status,
             total_paid: res.data?.total_paid,
             remaining_balance: res.data?.remaining_balance,
             updated_at: new Date().toISOString()
-          }, { merge: true });
+          }), { merge: true });
         } catch {}
         return res.data;
       },
       async () => {
-        const raw = localStorage.getItem('veoma_local_orders');
-        const list: Order[] = raw ? JSON.parse(raw) : [];
-        const ord = list.find((o) => o.id === orderId || o.order_id === orderId);
-        if (ord) {
-          const amt = Number(payment.amount) || 0;
-          ord.total_paid = (Number(ord.total_paid) || 0) + amt;
-          ord.remaining_balance = Math.max(0, (Number(ord.total_invoice_amount) || 0) - ord.total_paid);
-          ord.payment_status = ord.remaining_balance <= 0 ? 'FULLY_PAID' : 'PARTIALLY_PAID';
-          ord.payments = ord.payments || [];
-          ord.payments.push({
-            id: 'pay-' + Date.now(),
-            order_id: ord.id,
-            payment_code: 'PAY-' + Math.floor(1000 + Math.random() * 9000),
-            amount: amt,
-            payment_date: new Date().toISOString(),
-            payment_method: payment.payment_method || 'UPI',
-            transaction_ref: payment.transaction_ref,
-            created_at: new Date().toISOString()
-          });
-          try {
-            await setDoc(doc(db, 'orders', ord.id), ord, { merge: true });
-          } catch {}
-          localStorage.setItem('veoma_local_orders', JSON.stringify(list));
-        }
+        const ord = await getFallbackOrderById(orderId);
+        if (!ord) throw new Error('Order not found');
+        const amt = Number(payment.amount) || 0;
+        ord.total_paid = roundMoney((Number(ord.total_paid) || 0) + amt);
+        const totalDue = Number(ord.total_invoice_amount) || Number(ord.agreed_selling_price) || 0;
+        ord.remaining_balance = roundMoney(Math.max(0, totalDue - ord.total_paid));
+        ord.payment_status = ord.remaining_balance <= 0 ? 'FULLY_PAID' : 'PARTIALLY_PAID';
+        ord.updated_at = new Date().toISOString();
+        ord.payments = ord.payments || [];
+        ord.payments.push({
+          id: 'pay-' + Date.now(),
+          order_id: ord.id,
+          payment_code: 'PAY-' + Math.floor(1000 + Math.random() * 9000),
+          amount: amt,
+          payment_date: new Date().toISOString(),
+          payment_method: payment.payment_method || 'UPI',
+          transaction_ref: payment.transaction_ref || undefined,
+          notes: payment.notes || undefined,
+          created_at: new Date().toISOString()
+        });
+        await persistFallbackOrder(ord);
         return { success: true };
       }
     );
   },
 
   reconcileConsumption: async (orderId: string, data: any) => {
-    const res = await api.post(`/api/orders/${orderId}/reconcile-consumption`, data);
-    return res.data;
+    return safeApiCall(
+      async () => (await api.post(`/api/orders/${orderId}/reconcile-consumption`, data)).data,
+      async () => {
+        const ord = await getFallbackOrderById(orderId);
+        if (!ord) throw new Error('Order not found');
+        ord.production_items = (ord.production_items || []).map((item) =>
+          item.id === data.production_item_id
+            ? { ...item, actual_consumed_grams: Number(data.actual_consumed_grams), notes: data.notes || item.notes }
+            : item
+        );
+        ord.updated_at = new Date().toISOString();
+        await persistFallbackOrder(ord);
+        return { success: true };
+      }
+    );
   },
 
   deleteOrder: async (orderId: string) => {
@@ -626,23 +818,14 @@ export const apiClient = {
   // Inventory
   listInventory: async (materialType?: string): Promise<InventoryItem[]> => {
     return safeApiCall(
-      async () => {
-        const res = await api.get('/api/inventory', { params: { material_type: materialType } });
-        if (!materialType) {
-          try { localStorage.setItem('veoma_local_inventory', JSON.stringify(res.data)); } catch {}
-        }
-        return res.data;
-      },
+      async () => (await api.get('/api/inventory', { params: { material_type: materialType } })).data,
       async () => {
         try {
           const snap = await getDocs(collection(db, 'inventory'));
           const list: InventoryItem[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as InventoryItem));
-          try { localStorage.setItem('veoma_local_inventory', JSON.stringify(list)); } catch {}
           return materialType ? list.filter((i) => i.material_type === materialType) : list;
         } catch {
-          const raw = localStorage.getItem('veoma_local_inventory');
-          const list: InventoryItem[] = raw ? JSON.parse(raw) : [];
-          return materialType ? list.filter((i) => i.material_type === materialType) : list;
+          return [];
         }
       }
     );
@@ -737,29 +920,14 @@ export const apiClient = {
   // Expenses
   listExpenses: async (filters?: any): Promise<DailyExpense[]> => {
     return safeApiCall(
+      async () => (await api.get('/api/expenses', { params: filters })).data,
       async () => {
-        const res = await api.get('/api/expenses', { params: filters });
-        try { localStorage.setItem('veoma_local_expenses', JSON.stringify(res.data)); } catch {}
-        return res.data;
-      },
-      async () => {
-        const raw = localStorage.getItem('veoma_local_expenses');
-        const cached: DailyExpense[] = raw ? JSON.parse(raw) : [];
-
-        const bgSync = getDocs(collection(db, 'expenses'))
-          .then((snap) => {
-            const list: DailyExpense[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyExpense));
-            list.sort((a, b) => new Date(b.expense_date).getTime() - new Date(a.expense_date).getTime());
-            try { localStorage.setItem('veoma_local_expenses', JSON.stringify(list)); } catch {}
-            return list;
-          })
-          .catch(() => cached);
-
-        if (cached && cached.length > 0) {
-          bgSync.catch(() => {});
-          return cached;
+        try {
+          const snap = await getDocs(collection(db, 'expenses'));
+          return snap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyExpense));
+        } catch {
+          return [];
         }
-        return await bgSync;
       }
     );
   },
@@ -769,7 +937,7 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/expenses', expense);
         try {
-          await setDoc(doc(db, 'expenses', String(res.data.id)), res.data, { merge: true });
+          await setDoc(doc(db, 'expenses', String(res.data.id)), stripUndefined(res.data), { merge: true });
         } catch (e) {
           console.warn('Firestore expense sync warning:', e);
         }
@@ -785,12 +953,12 @@ export const apiClient = {
           payment_method: expense.payment_method || 'UPI',
           paid_by: expense.paid_by || 'Admin',
           description: expense.description || '',
-          receipt_url: expense.receipt_url,
+          receipt_url: expense.receipt_url || undefined,
           is_archived: false,
           created_at: new Date().toISOString()
         };
         try {
-          await setDoc(doc(db, 'expenses', newExp.id), newExp);
+          await setDoc(doc(db, 'expenses', newExp.id), stripUndefined(newExp));
         } catch {}
         return newExp;
       }
@@ -1014,32 +1182,55 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.get('/api/reports/dashboard', { params: { filter_type: filterType, start_date: startDate, end_date: endDate } })).data,
       async () => {
-        // Fast local calculation so dashboard renders in milliseconds
-        const raw = localStorage.getItem('veoma_local_orders');
-        let orders: Order[] = raw ? JSON.parse(raw) : [];
-
-        // Async sync from Firestore if local cache is empty
-        if (orders.length === 0) {
-          try {
-            const snap = await getDocs(collection(db, 'orders'));
-            orders = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Order));
-            try { localStorage.setItem('veoma_local_orders', JSON.stringify(orders)); } catch {}
-          } catch {}
+        let orders: Order[] = [];
+        try {
+          const snap = await getDocs(collection(db, 'orders'));
+          orders = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Order));
+        } catch {
+          const raw = localStorage.getItem('veoma_local_orders');
+          orders = raw ? JSON.parse(raw) : [];
         }
+        let expenses: DailyExpense[] = [];
+        try {
+          const expSnap = await getDocs(collection(db, 'expenses'));
+          expenses = expSnap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyExpense));
+        } catch {}
 
-        const rev = orders.reduce((s, o) => s + (Number(o.agreed_selling_price) || 0), 0);
-        const profit = orders.reduce((s, o) => s + (Number(o.gross_profit) || 0), 0);
+        const orderRev = orders.reduce((s, o) => s + (Number(o.agreed_selling_price) || 0), 0);
+        const orderGross = orders.reduce((s, o) => s + (Number(o.gross_profit) || 0), 0);
+        const directCosts = orders.reduce((s, o) => s + (Number(o.total_direct_cost) || 0), 0);
+        const generalExpenses = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+        const totalExpenses = directCosts + generalExpenses;
+        const gstCollected = orders.reduce((s, o) => s + (Number(o.cgst_amount) || 0) + (Number(o.sgst_amount) || 0) + (Number(o.igst_amount) || 0), 0);
+        const paymentsReceived = orders.reduce((s, o) => s + (Number(o.total_paid) || 0), 0);
+        const outstandingPayments = orders.reduce((s, o) => s + (Number(o.remaining_balance) || 0), 0);
+
+        const todayStr = new Date().toISOString().slice(0, 10);
         return {
-          total_revenue: rev,
-          total_profit: profit,
-          profit_margin_pct: rev > 0 ? Math.round((profit / rev) * 100) : 0,
-          active_orders_count: orders.filter((o) => o.order_status !== 'DELIVERED' && o.order_status !== 'CANCELLED').length,
-          completed_orders_count: orders.filter((o) => o.order_status === 'DELIVERED').length,
-          pending_payments_total: orders.reduce((s, o) => s + (Number(o.remaining_balance) || 0), 0),
-          monthly_expenses_total: 0,
-          net_profit: profit,
-          recent_orders: orders.slice(0, 5),
-          revenue_by_month: []
+          filter_type: filterType || 'THIS_MONTH',
+          date_start: startDate || todayStr,
+          date_end: endDate || todayStr,
+          total_revenue: orderRev,
+          total_expenses: totalExpenses,
+          gross_profit: orderGross,
+          net_business_profit: orderGross - generalExpenses,
+          total_payments_received: paymentsReceived,
+          outstanding_customer_payments: outstandingPayments,
+          total_orders: orders.length,
+          completed_orders: orders.filter((o) => o.order_status === 'DELIVERED' || o.order_status === 'COMPLETED').length,
+          pending_orders: orders.filter((o) => o.order_status !== 'DELIVERED' && o.order_status !== 'CANCELLED').length,
+          order_revenue: orderRev,
+          order_gross_contribution: orderGross,
+          total_workshop_revenue: 0,
+          total_workshop_profit: 0,
+          general_expenses: generalExpenses,
+          rent_expenses: 0,
+          salary_expenses: 0,
+          gst_collected: gstCollected,
+          can_view_profits: true,
+          daily_revenue_chart: [],
+          expense_category_chart: [],
+          printer_activity_chart: []
         };
       }
     );
@@ -1139,48 +1330,18 @@ export const apiClient = {
         apiClient.listPrinters()
       ]);
       for (const c of customers) {
-        await setDoc(doc(db, 'customers', String(c.id)), c, { merge: true });
+        await setDoc(doc(db, 'customers', String(c.id)), stripUndefined(c), { merge: true });
       }
       for (const o of orders) {
-        await setDoc(doc(db, 'orders', String(o.id)), o, { merge: true });
+        await setDoc(doc(db, 'orders', String(o.id)), stripUndefined(o), { merge: true });
       }
       for (const p of printers) {
-        await setDoc(doc(db, 'printers', String(p.id)), p, { merge: true });
+        await setDoc(doc(db, 'printers', String(p.id)), stripUndefined(p), { merge: true });
       }
       return { success: true, total: orders.length + customers.length + printers.length };
     } catch (err: any) {
       console.error('Manual Firestore sync error:', err);
       throw err;
     }
-  },
-
-  clearAllData: async () => {
-    // 1. Clear local backend database (if online)
-    if (!isGitHubPages) {
-      try {
-        await api.post('/api/backup/clear-all-data');
-      } catch (err) {
-        console.warn('Backend clear-all-data skipped or failed:', err);
-      }
-    }
-
-    // 2. Clear Firebase Cloud Firestore business collections
-    const collectionsToClear = [
-      'orders', 'customers', 'expenses', 'inventory',
-      'workshops', 'employees', 'salaries', 'rent', 'recurring', 'audit_logs'
-    ];
-    for (const colName of collectionsToClear) {
-      try {
-        const snap = await getDocs(collection(db, colName));
-        await Promise.all(snap.docs.map((d) => deleteDoc(doc(db, colName, d.id))));
-      } catch (err) {
-        console.warn(`Failed clearing Firestore collection ${colName}:`, err);
-      }
-    }
-
-    // 3. Clear browser localStorage data caches
-    clearLocalDataCaches();
-
-    return { success: true };
   }
 };

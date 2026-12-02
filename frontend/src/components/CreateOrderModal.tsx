@@ -199,8 +199,62 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({ isOpen, onCl
     setProductionItems(updated);
   };
 
+  const resetForm = () => {
+    setSelectedCustomerId('');
+    setNewCustomerMode(false);
+    setCustomerName('');
+    setCustomerPhone('');
+    setCustomerEmail('');
+    setCustomerAddress('');
+    setCustomerGstin('');
+    setModelName('');
+    setQuantity(1);
+    setExpectedDeliveryDate('');
+    setDescription('');
+    setImageUrl('');
+    setDesigningRequired(false);
+    setDesigningCost('0');
+    setCourierCharge('0');
+    setPackingCost('0');
+    setOtherDirectCosts('0');
+    setProductionItems([
+      {
+        printer_id: '',
+        material_type: 'PLA',
+        model_weight_grams: 100,
+        wastage_percentage: 10,
+        post_processing_required: false,
+        printing_hours: 0,
+        notes: ''
+      }
+    ]);
+    setPricingMode('MANUAL');
+    setAgreedSellingPrice('0');
+    setSuggestedPrice(null);
+    setGstApplicable(false);
+    setPlaceOfSupply('Tamil Nadu');
+    setGstRate('18');
+    setRecordAdvance(false);
+    setAdvanceAmount('0');
+    setPaymentMethod('UPI');
+    setTransactionRef('');
+    setError(null);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!newCustomerMode && !selectedCustomerId) {
+      setError('Please select an existing customer or click "+ Add New Customer".');
+      return;
+    }
+    if (newCustomerMode && (!customerName.trim() || !customerPhone.trim())) {
+      setError('Please enter customer name and phone number.');
+      return;
+    }
+    if (!modelName.trim()) {
+      setError('Please enter a model or product name.');
+      return;
+    }
     setLoading(true);
     setError(null);
 
@@ -246,6 +300,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({ isOpen, onCl
       }
 
       await apiClient.createOrder(payload);
+      resetForm();
       onOrderCreated();
       onClose();
     } catch (err: any) {
@@ -445,7 +500,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({ isOpen, onCl
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Model / Reference Image URL</label>
                 <input
-                  type="url"
+                  type="text"
                   placeholder="https://... or /uploads/..."
                   value={imageUrl}
                   onChange={(e) => setImageUrl(e.target.value)}

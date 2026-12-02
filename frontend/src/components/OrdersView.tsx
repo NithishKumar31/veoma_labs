@@ -12,11 +12,12 @@ import { InvoiceModal } from './InvoiceModal';
 
 interface OrdersViewProps {
   currentUser: User;
+  refreshKey?: number;
   onOpenCreateOrder: () => void;
   onNavigateToCustomerRegistry?: () => void;
 }
 
-export const OrdersView: React.FC<OrdersViewProps> = ({ currentUser, onOpenCreateOrder, onNavigateToCustomerRegistry }) => {
+export const OrdersView: React.FC<OrdersViewProps> = ({ currentUser, refreshKey, onOpenCreateOrder, onNavigateToCustomerRegistry }) => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -56,7 +57,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ currentUser, onOpenCreat
 
   useEffect(() => {
     fetchOrders();
-  }, [statusFilter, paymentFilter]);
+  }, [statusFilter, paymentFilter, refreshKey]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -455,7 +456,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ currentUser, onOpenCreat
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {selectedOrder.production_items.map((item, idx) => (
+                      {(selectedOrder.production_items || []).map((item, idx) => (
                         <tr key={idx} className="hover:bg-slate-50">
                           <td className="p-2.5 font-bold text-slate-800">{item.material_type}</td>
                           <td className="p-2.5">{item.model_weight_grams} g</td>
@@ -560,14 +561,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ currentUser, onOpenCreat
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {selectedOrder.payments.length === 0 ? (
+                      {(selectedOrder.payments || []).length === 0 ? (
                         <tr>
                           <td colSpan={6} className="p-4 text-center text-slate-400">
                             No payment entries recorded yet.
                           </td>
                         </tr>
                       ) : (
-                        selectedOrder.payments.map((pay) => (
+                        (selectedOrder.payments || []).map((pay) => (
                           <tr key={pay.id} className="hover:bg-slate-50">
                             <td className="p-2.5 font-bold text-slate-800">{pay.payment_code}</td>
                             <td className="p-2.5">{formatDateTime(pay.payment_date)}</td>

@@ -11,7 +11,6 @@ export const SettingsView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingBackup, setSavingBackup] = useState(false);
-  const [clearingData, setClearingData] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const fetchSettingsAndBackups = async () => {
@@ -77,25 +76,6 @@ export const SettingsView: React.FC = () => {
       alert(err.response?.data?.detail || 'Failed to create backup');
     } finally {
       setSavingBackup(false);
-    }
-  };
-
-  const handleClearAllData = async () => {
-    if (!window.confirm('WARNING: This will permanently remove ALL orders, customers, expenses, inventory, workshops, salaries, rent, and audit logs from both Local Server and Firebase Cloud. Your Admin login, Company Settings, and Material Rates will be kept. Continue?')) {
-      return;
-    }
-    if (!window.confirm('Are you 100% sure you want to wipe all business data? This action cannot be undone.')) {
-      return;
-    }
-    setClearingData(true);
-    try {
-      await apiClient.clearAllData();
-      setMessage('All business data removed from Local Server, Firebase Cloud, and Browser Cache.');
-      fetchSettingsAndBackups();
-    } catch (err: any) {
-      alert(err.response?.data?.detail || err.message || 'Failed to clear data');
-    } finally {
-      setClearingData(false);
     }
   };
 
@@ -316,29 +296,6 @@ export const SettingsView: React.FC = () => {
             </tbody>
           </table>
         </div>
-      </div>
-
-      {/* Danger Zone: Clear All Data */}
-      <div className="bg-rose-50/60 p-6 rounded-2xl border border-rose-200 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h3 className="text-sm font-bold text-rose-900 flex items-center space-x-2">
-            <AlertCircle size={16} className="text-rose-600" />
-            <span>Clear All Business Data (Factory Reset)</span>
-          </h3>
-          <p className="text-xs text-rose-700 mt-1">
-            Permanently deletes all orders, customers, expenses, inventory, workshops, salaries, rent, and audit logs across Local Server, Firebase Cloud, and Browser Cache. Admin login, Company Settings &amp; Material Rates are preserved.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleClearAllData}
-          disabled={clearingData}
-          className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs transition cursor-pointer disabled:opacity-50 shrink-0"
-        >
-          <Trash2 size={14} />
-          <span>{clearingData ? 'Removing Data...' : 'Clear All Data'}</span>
-        </button>
       </div>
     </div>
   );
