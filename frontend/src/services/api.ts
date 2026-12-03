@@ -173,6 +173,79 @@ async function persistFallbackOrder(order: Order): Promise<void> {
   localStorage.setItem('veoma_local_orders', JSON.stringify(list));
 }
 
+const computeDateRange = (filterType?: string, startDate?: string, endDate?: string) => {
+  const now = new Date();
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+  const endOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
+  const fmtDMY = (d: Date) =>
+    `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
+
+  let dtStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+  let dtEnd = endOfDay(now);
+
+  if (filterType === 'TODAY') {
+    dtStart = startOfDay(now);
+    dtEnd = endOfDay(now);
+  } else if (filterType === 'YESTERDAY') {
+    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    dtStart = startOfDay(y);
+    dtEnd = endOfDay(y);
+  } else if (filterType === 'THIS_WEEK') {
+    const day = now.getDay();
+    const diffToMon = day === 0 ? 6 : day - 1;
+    const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMon);
+    dtStart = startOfDay(mon);
+    dtEnd = endOfDay(now);
+  } else if (filterType === 'THIS_MONTH') {
+    dtStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    dtEnd = endOfDay(now);
+  } else if (filterType === 'LAST_MONTH') {
+    dtStart = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+    dtEnd = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+  } else if (filterType === 'THIS_YEAR') {
+    dtStart = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+    dtEnd = endOfDay(now);
+  } else if (startDate && endDate) {
+    const [sy, sm, sd] = startDate.split('-').map(Number);
+    const [ey, em, ed] = endDate.split('-').map(Number);
+    if (sy && sm && sd && ey && em && ed) {
+      let s = new Date(sy, sm - 1, sd, 0, 0, 0, 0);
+      let e = new Date(ey, em - 1, ed, 23, 59, 59, 999);
+      if (s > e) {
+        s = new Date(ey, em - 1, ed, 0, 0, 0, 0);
+        e = new Date(sy, sm - 1, sd, 23, 59, 59, 999);
+      }
+      dtStart = s;
+      dtEnd = e;
+    }
+  }
+
+  return { dtStart, dtEnd, startStr: fmtDMY(dtStart), endStr: fmtDMY(dtEnd) };
+};
+
+const inDateRange = (dateVal: any, dtStart: Date, dtEnd: Date): boolean => {
+  if (!dateVal) return false;
+  const parsed = new Date(dateVal);
+  if (isNaN(parsed.getTime())) return false;
+  return parsed >= dtStart && parsed <= dtEnd;
+};
+
+const fetchCollectionOrLocal = async <T>(colName: string, localKey?: string): Promise<T[]> => {
+  try {
+    const snap = await getDocs(collection(db, colName));
+    if (!snap.empty) {
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() } as T));
+    }
+  } catch {}
+  if (localKey) {
+    try {
+      const raw = localStorage.getItem(localKey);
+      if (raw) return JSON.parse(raw);
+    } catch {}
+  }
+  return [];
+};
+
 export const apiClient = {
   // Auth
   login: async (credentials: { username: string; password: string }) => {
@@ -1182,55 +1255,117 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.get('/api/reports/dashboard', { params: { filter_type: filterType, start_date: startDate, end_date: endDate } })).data,
       async () => {
-        let orders: Order[] = [];
-        try {
-          const snap = await getDocs(collection(db, 'orders'));
-          orders = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Order));
-        } catch {
-          const raw = localStorage.getItem('veoma_local_orders');
-          orders = raw ? JSON.parse(raw) : [];
-        }
-        let expenses: DailyExpense[] = [];
-        try {
-          const expSnap = await getDocs(collection(db, 'expenses'));
-          expenses = expSnap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyExpense));
-        } catch {}
+        const { dtStart, dtEnd, startStr, endStr } = computeDateRange(filterType, startDate, endDate);
+
+        const [allOrders, allExpenses, allWorkshops, allRents, allSalaries, allPrinters] = await Promise.all([
+          fetchCollectionOrLocal<Order>('orders', 'veoma_local_orders'),
+          fetchCollectionOrLocal<DailyExpense>('expenses'),
+          fetchCollectionOrLocal<Workshop>('workshops'),
+          fetchCollectionOrLocal<RentRecord>('rent_records'),
+          fetchCollectionOrLocal<SalaryRecord>('salaries'),
+          fetchCollectionOrLocal<Printer>('printers')
+        ]);
+
+        const orders = allOrders.filter((o) => inDateRange(o.order_date, dtStart, dtEnd));
+        const expenses = allExpenses.filter((e: any) => !e.is_archived && inDateRange(e.expense_date, dtStart, dtEnd));
+        const workshops = allWorkshops.filter((w) => inDateRange(w.start_date, dtStart, dtEnd));
+        const rents = allRents.filter((r) => inDateRange(r.payment_date, dtStart, dtEnd));
+        const salaries = allSalaries.filter((s) => inDateRange(s.payment_date, dtStart, dtEnd));
 
         const orderRev = orders.reduce((s, o) => s + (Number(o.agreed_selling_price) || 0), 0);
-        const orderGross = orders.reduce((s, o) => s + (Number(o.gross_profit) || 0), 0);
         const directCosts = orders.reduce((s, o) => s + (Number(o.total_direct_cost) || 0), 0);
-        const generalExpenses = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-        const totalExpenses = directCosts + generalExpenses;
-        const gstCollected = orders.reduce((s, o) => s + (Number(o.cgst_amount) || 0) + (Number(o.sgst_amount) || 0) + (Number(o.igst_amount) || 0), 0);
-        const paymentsReceived = orders.reduce((s, o) => s + (Number(o.total_paid) || 0), 0);
-        const outstandingPayments = orders.reduce((s, o) => s + (Number(o.remaining_balance) || 0), 0);
+        const orderGross = orders.reduce((s, o) => s + (Number(o.gross_profit) ?? ((Number(o.agreed_selling_price) || 0) - (Number(o.total_direct_cost) || 0))), 0);
 
-        const todayStr = new Date().toISOString().slice(0, 10);
+        const workshopRev = workshops.reduce((s, w) => s + (Number(w.total_revenue) || 0), 0);
+        const workshopExp = workshops.reduce((s, w) => s + (Number(w.total_expenses) || 0), 0);
+        const workshopGross = workshopRev - workshopExp;
+
+        const generalExpenses = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+        const rentExpenses = rents.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        const salaryExpenses = salaries.reduce((s, sal) => s + (Number(sal.amount_paid) || 0), 0);
+
+        const totalExpenses = directCosts + workshopExp + generalExpenses + rentExpenses + salaryExpenses;
+        const totalRevenue = orderRev + workshopRev;
+        const grossProfit = orderGross + workshopGross;
+        const netBusinessProfit = grossProfit - generalExpenses - rentExpenses - salaryExpenses;
+
+        const gstCollected = orders.reduce(
+          (s, o) => s + (o.gst_applicable ? (Number(o.cgst_amount) || 0) + (Number(o.sgst_amount) || 0) + (Number(o.igst_amount) || 0) : 0),
+          0
+        );
+        const paymentsReceived = orders.reduce((s, o) => s + (Number(o.total_paid) || 0), 0);
+        const outstandingPayments = allOrders
+          .filter((o) => o.order_status !== 'CANCELLED' && (Number(o.remaining_balance) || 0) > 0)
+          .reduce((s, o) => s + (Number(o.remaining_balance) || 0), 0);
+
+        // Daily revenue chart (14 days ending at dtEnd)
+        const dailyRevenueChart: { date: string; revenue: number; expenses: number }[] = [];
+        for (let i = 13; i >= 0; i--) {
+          const d = new Date(dtEnd.getFullYear(), dtEnd.getMonth(), dtEnd.getDate() - i);
+          const dStart = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+          const dEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
+          const rev = orders
+            .filter((o) => inDateRange(o.order_date, dStart, dEnd))
+            .reduce((s, o) => s + (Number(o.agreed_selling_price) || 0), 0);
+          const exp = expenses
+            .filter((e) => inDateRange(e.expense_date, dStart, dEnd))
+            .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+          dailyRevenueChart.push({
+            date: `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}`,
+            revenue: rev,
+            expenses: exp
+          });
+        }
+
+        // Expense category breakdown
+        const catMap: Record<string, number> = {};
+        expenses.forEach((e) => {
+          const cat = e.category || 'Other';
+          catMap[cat] = (catMap[cat] || 0) + (Number(e.amount) || 0);
+        });
+        const expenseCategoryChart = Object.entries(catMap).map(([name, value]) => ({ name, value }));
+
+        // Printer activity breakdown
+        const printersList = allPrinters.length > 0 ? allPrinters : DEFAULT_PRINTERS;
+        const printerActivityChart = printersList.map((p) => {
+          let grams = 0;
+          let count = 0;
+          orders.forEach((o) => {
+            (o.production_items || []).forEach((item: any) => {
+              if (item.printer_id === p.id) {
+                grams += Number(item.total_estimated_grams) || 0;
+                count += 1;
+              }
+            });
+          });
+          return { printer: p.name, grams, orders: count };
+        });
+
         return {
           filter_type: filterType || 'THIS_MONTH',
-          date_start: startDate || todayStr,
-          date_end: endDate || todayStr,
-          total_revenue: orderRev,
+          date_start: startStr,
+          date_end: endStr,
+          total_revenue: totalRevenue,
           total_expenses: totalExpenses,
-          gross_profit: orderGross,
-          net_business_profit: orderGross - generalExpenses,
+          gross_profit: grossProfit,
+          net_business_profit: netBusinessProfit,
           total_payments_received: paymentsReceived,
           outstanding_customer_payments: outstandingPayments,
           total_orders: orders.length,
-          completed_orders: orders.filter((o) => o.order_status === 'DELIVERED' || o.order_status === 'COMPLETED').length,
-          pending_orders: orders.filter((o) => o.order_status !== 'DELIVERED' && o.order_status !== 'CANCELLED').length,
+          completed_orders: orders.filter((o) => ['DELIVERED', 'COMPLETED', 'SHIPPED'].includes(o.order_status)).length,
+          pending_orders: orders.filter((o) => !['DELIVERED', 'COMPLETED', 'SHIPPED', 'CANCELLED'].includes(o.order_status)).length,
           order_revenue: orderRev,
           order_gross_contribution: orderGross,
-          total_workshop_revenue: 0,
-          total_workshop_profit: 0,
+          total_workshop_revenue: workshopRev,
+          total_workshop_profit: workshopGross,
           general_expenses: generalExpenses,
-          rent_expenses: 0,
-          salary_expenses: 0,
+          rent_expenses: rentExpenses,
+          salary_expenses: salaryExpenses,
           gst_collected: gstCollected,
           can_view_profits: true,
-          daily_revenue_chart: [],
-          expense_category_chart: [],
-          printer_activity_chart: []
+          daily_revenue_chart: dailyRevenueChart,
+          expense_category_chart: expenseCategoryChart,
+          printer_activity_chart: printerActivityChart
         };
       }
     );
@@ -1239,7 +1374,50 @@ export const apiClient = {
   getProfitAndLoss: async (filterType?: string, startDate?: string, endDate?: string) => {
     return safeApiCall(
       async () => (await api.get('/api/reports/profit-and-loss', { params: { filter_type: filterType, start_date: startDate, end_date: endDate } })).data,
-      () => ({ total_revenue: 0, total_cogs: 0, gross_profit: 0, total_operating_expenses: 0, net_profit: 0 })
+      async () => {
+        const { dtStart, dtEnd, startStr, endStr } = computeDateRange(filterType, startDate, endDate);
+        const [allOrders, allExpenses, allWorkshops, allRents, allSalaries] = await Promise.all([
+          fetchCollectionOrLocal<Order>('orders', 'veoma_local_orders'),
+          fetchCollectionOrLocal<DailyExpense>('expenses'),
+          fetchCollectionOrLocal<Workshop>('workshops'),
+          fetchCollectionOrLocal<RentRecord>('rent_records'),
+          fetchCollectionOrLocal<SalaryRecord>('salaries')
+        ]);
+        const orders = allOrders.filter((o) => inDateRange(o.order_date, dtStart, dtEnd));
+        const expenses = allExpenses.filter((e: any) => !e.is_archived && inDateRange(e.expense_date, dtStart, dtEnd));
+        const workshops = allWorkshops.filter((w) => inDateRange(w.start_date, dtStart, dtEnd));
+        const rents = allRents.filter((r) => inDateRange(r.payment_date, dtStart, dtEnd));
+        const salaries = allSalaries.filter((s) => inDateRange(s.payment_date, dtStart, dtEnd));
+
+        const orderRev = orders.reduce((s, o) => s + (Number(o.agreed_selling_price) || 0), 0);
+        const orderDirect = orders.reduce((s, o) => s + (Number(o.total_direct_cost) || 0), 0);
+        const orderGross = orderRev - orderDirect;
+        const wsRev = workshops.reduce((s, w) => s + (Number(w.total_revenue) || 0), 0);
+        const wsExp = workshops.reduce((s, w) => s + (Number(w.total_expenses) || 0), 0);
+        const wsGross = wsRev - wsExp;
+        const totalGross = orderGross + wsGross;
+        const generalExp = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+        const rentExp = rents.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        const salaryExp = salaries.reduce((s, sal) => s + (Number(sal.amount_paid) || 0), 0);
+        const totalShared = generalExp + rentExp + salaryExp;
+
+        return {
+          report_title: 'VEOMA LABS — PROFIT & LOSS STATEMENT',
+          period: `${startStr} to ${endStr}`,
+          order_revenue: orderRev,
+          order_direct_costs: orderDirect,
+          order_gross_contribution: orderGross,
+          workshop_revenue: wsRev,
+          workshop_expenses: wsExp,
+          workshop_gross_contribution: wsGross,
+          total_gross_contribution: totalGross,
+          general_expenses: generalExp,
+          rent_expenses: rentExp,
+          salary_expenses: salaryExp,
+          total_shared_overheads: totalShared,
+          net_business_profit: totalGross - totalShared
+        };
+      }
     );
   },
 

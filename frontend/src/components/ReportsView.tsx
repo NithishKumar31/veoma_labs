@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   BarChart3, Download, Calendar, DollarSign, TrendingUp,
-  TrendingDown, FileSpreadsheet, FileText, CheckCircle2
+  TrendingDown, FileSpreadsheet, FileText, CheckCircle2, RefreshCw
 } from 'lucide-react';
 import { apiClient } from '../services/api';
 import { formatCurrency } from '../utils/formatters';
@@ -11,10 +11,11 @@ export const ReportsView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [filterType, setFilterType] = useState('THIS_MONTH');
 
-  const fetchPNL = async () => {
+  const fetchPNL = async (overrideFilter?: string) => {
+    const activeFilter = overrideFilter ?? filterType;
     setLoading(true);
     try {
-      const res = await apiClient.getProfitAndLoss(filterType);
+      const res = await apiClient.getProfitAndLoss(activeFilter);
       setData(res);
     } catch (err) {
       console.error(err);
@@ -24,8 +25,8 @@ export const ReportsView: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchPNL();
-  }, [filterType]);
+    fetchPNL('THIS_MONTH');
+  }, []);
 
   const filterButtons = [
     { id: 'THIS_WEEK', label: 'This Week' },
@@ -53,9 +54,13 @@ export const ReportsView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-1.5">
           {filterButtons.map((btn) => (
             <button
+              type="button"
               key={btn.id}
-              onClick={() => setFilterType(btn.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+              onClick={() => {
+                setFilterType(btn.id);
+                fetchPNL(btn.id);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
                 filterType === btn.id
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -64,6 +69,16 @@ export const ReportsView: React.FC = () => {
               {btn.label}
             </button>
           ))}
+
+          <button
+            type="button"
+            onClick={() => fetchPNL(filterType)}
+            disabled={loading}
+            title="Refresh P&L Report"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={16} className={loading ? 'animate-spin text-blue-600' : ''} />
+          </button>
 
           <div className="flex items-center space-x-1.5 ml-2">
             <a

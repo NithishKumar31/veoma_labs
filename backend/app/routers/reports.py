@@ -19,13 +19,13 @@ router = APIRouter(prefix="/api/reports", tags=["Reports & Analytics"])
 def parse_date_range(filter_type: Optional[str] = None, start_date: Optional[str] = None, end_date: Optional[str] = None):
     now = datetime.utcnow()
     today_start = datetime(now.year, now.month, now.day, 0, 0, 0)
-    today_end = datetime(now.year, now.month, now.day, 23, 59, 59)
+    today_end = datetime(now.year, now.month, now.day, 23, 59, 59, 999999)
 
     if filter_type == "TODAY":
         return today_start, today_end
     elif filter_type == "YESTERDAY":
         yest = today_start - timedelta(days=1)
-        return yest, datetime(yest.year, yest.month, yest.day, 23, 59, 59)
+        return yest, datetime(yest.year, yest.month, yest.day, 23, 59, 59, 999999)
     elif filter_type == "THIS_WEEK":
         # Monday to today
         start_week = today_start - timedelta(days=today_start.weekday())
@@ -36,19 +36,28 @@ def parse_date_range(filter_type: Optional[str] = None, start_date: Optional[str
     elif filter_type == "LAST_MONTH":
         if now.month == 1:
             start_last = datetime(now.year - 1, 12, 1, 0, 0, 0)
-            end_last = datetime(now.year - 1, 12, 31, 23, 59, 59)
+            end_last = datetime(now.year - 1, 12, 31, 23, 59, 59, 999999)
         else:
             start_last = datetime(now.year, now.month - 1, 1, 0, 0, 0)
             last_day = (datetime(now.year, now.month, 1) - timedelta(days=1)).day
-            end_last = datetime(now.year, now.month - 1, last_day, 23, 59, 59)
+            end_last = datetime(now.year, now.month - 1, last_day, 23, 59, 59, 999999)
         return start_last, end_last
     elif filter_type == "THIS_YEAR":
         return datetime(now.year, 1, 1, 0, 0, 0), today_end
     elif start_date and end_date:
-        return datetime.fromisoformat(start_date), datetime.fromisoformat(end_date)
+        try:
+            dt_s = datetime.fromisoformat(start_date.strip())
+            dt_e = datetime.fromisoformat(end_date.strip())
+            if len(end_date.strip()) <= 10:
+                dt_e = datetime(dt_e.year, dt_e.month, dt_e.day, 23, 59, 59, 999999)
+            if dt_s > dt_e:
+                dt_s, dt_e = datetime(dt_e.year, dt_e.month, dt_e.day, 0, 0, 0), datetime(dt_s.year, dt_s.month, dt_s.day, 23, 59, 59, 999999)
+            return dt_s, dt_e
+        except ValueError:
+            pass
 
-    # Default to all-time / last 12 months
-    return datetime(now.year - 1, now.month, 1), today_end
+    # Default to start of current month
+    return datetime(now.year, now.month, 1, 0, 0, 0), today_end
 
 @router.get("/dashboard")
 def get_dashboard_summary(
@@ -122,10 +131,10 @@ def get_dashboard_summary(
     # Can this user view profit figures? If Sub Admin without permission, mask net profit
     can_view_profits = (current_user.role == "SUPER_ADMIN" or (current_user.permissions or {}).get("can_view_profits", False))
 
-    # Daily revenue chart (last 14 days)
+    # Daily revenue chart (last 14 days ending at period end)
     chart_days = 14
     daily_revenue_chart = []
-    base_day = datetime.utcnow().date() - timedelta(days=chart_days - 1)
+    base_day = dt_end.date() - timedelta(days=chart_days - 1)
     for i in range(chart_days):
         cur_day = base_day + timedelta(days=i)
         d_start = datetime.combine(cur_day, datetime.min.time())
@@ -148,11 +157,15 @@ def get_dashboard_summary(
         cat_breakdown[e.category] = cat_breakdown.get(e.category, Decimal("0.00")) + e.amount
     expense_category_chart = [{"name": k, "value": float(v)} for k, v in cat_breakdown.items()]
 
-    # Printer activity
+    # Printer activity filtered by selected period orders
+    order_ids_in_period = {o.id for o in orders}
     printers = db.query(Printer).all()
     printer_activity_chart = []
     for p in printers:
-        p_items = db.query(OrderProductionItem).filter(OrderProductionItem.printer_id == p.id).all()
+        p_items = [
+            item for item in db.query(OrderProductionItem).filter(OrderProductionItem.printer_id == p.id).all()
+            if item.order_id in order_ids_in_period
+        ]
         p_grams = sum((item.total_estimated_grams for item in p_items), Decimal("0.00"))
         printer_activity_chart.append({
             "printer": p.name,

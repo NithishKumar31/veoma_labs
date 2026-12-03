@@ -17,36 +17,56 @@ const COLORS = ['#2563eb', '#06b6d4', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6'
 export const DashboardView: React.FC = () => {
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [filterType, setFilterType] = useState('THIS_MONTH');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
   const [isCustomOpen, setIsCustomOpen] = useState(false);
 
-  const fetchDashboard = async () => {
+  const fetchDashboard = async (
+    overrideFilter?: string,
+    overrideStart?: string,
+    overrideEnd?: string
+  ) => {
+    const activeFilter = overrideFilter ?? filterType;
+    const activeStart = overrideStart !== undefined ? overrideStart : customStart;
+    const activeEnd = overrideEnd !== undefined ? overrideEnd : customEnd;
+
     setLoading(true);
+    setError(null);
     try {
       const summary = await apiClient.getDashboardSummary(
-        filterType,
-        customStart || undefined,
-        customEnd || undefined
+        activeFilter,
+        activeStart || undefined,
+        activeEnd || undefined
       );
       setData(summary);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load dashboard', err);
+      setError(err?.response?.data?.detail || err?.message || 'Failed to load dashboard metrics');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchDashboard();
-  }, [filterType]);
+    fetchDashboard('THIS_MONTH', '', '');
+  }, []);
+
+  const handleSelectPreset = (presetId: string) => {
+    setFilterType(presetId);
+    setCustomStart('');
+    setCustomEnd('');
+    setIsCustomOpen(false);
+    fetchDashboard(presetId, '', '');
+  };
 
   const handleApplyCustom = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!customStart || !customEnd) return;
     setFilterType('CUSTOM');
-    fetchDashboard();
     setIsCustomOpen(false);
+    fetchDashboard('CUSTOM', customStart, customEnd);
   };
 
   const filterButtons = [
@@ -88,13 +108,10 @@ export const DashboardView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-1.5">
           {filterButtons.map((btn) => (
             <button
+              type="button"
               key={btn.id}
-              onClick={() => {
-                setFilterType(btn.id);
-                setCustomStart('');
-                setCustomEnd('');
-              }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+              onClick={() => handleSelectPreset(btn.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
                 filterType === btn.id
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -104,9 +121,10 @@ export const DashboardView: React.FC = () => {
             </button>
           ))}
           <button
+            type="button"
             onClick={() => setIsCustomOpen(!isCustomOpen)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-              filterType === 'CUSTOM'
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+              filterType === 'CUSTOM' || isCustomOpen
                 ? 'bg-blue-600 text-white'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
@@ -114,14 +132,32 @@ export const DashboardView: React.FC = () => {
             Custom Range...
           </button>
           <button
-            onClick={fetchDashboard}
-            title="Refresh Data"
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition"
+            type="button"
+            onClick={() => fetchDashboard(filterType, customStart, customEnd)}
+            disabled={loading}
+            title="Refresh Dashboard Data"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+            <RefreshCw size={16} className={loading ? 'animate-spin text-blue-600' : ''} />
           </button>
         </div>
       </div>
+
+      {error && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-xl text-xs flex items-center justify-between">
+          <div className="flex items-center space-x-2">
+            <AlertCircle size={16} />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => fetchDashboard(filterType, customStart, customEnd)}
+            className="font-semibold underline cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Custom Date Modal */}
       {isCustomOpen && (
