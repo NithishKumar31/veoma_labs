@@ -1298,18 +1298,32 @@ export const apiClient = {
           .filter((o) => o.order_status !== 'CANCELLED' && (Number(o.remaining_balance) || 0) > 0)
           .reduce((s, o) => s + (Number(o.remaining_balance) || 0), 0);
 
-        // Daily revenue chart (14 days ending at dtEnd)
+        // Daily revenue & expenditure chart (14 days ending at dtEnd)
         const dailyRevenueChart: { date: string; revenue: number; expenses: number }[] = [];
         for (let i = 13; i >= 0; i--) {
           const d = new Date(dtEnd.getFullYear(), dtEnd.getMonth(), dtEnd.getDate() - i);
           const dStart = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
           const dEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
-          const rev = orders
-            .filter((o) => inDateRange(o.order_date, dStart, dEnd))
-            .reduce((s, o) => s + (Number(o.agreed_selling_price) || 0), 0);
-          const exp = expenses
-            .filter((e) => inDateRange(e.expense_date, dStart, dEnd))
-            .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+          const dayOrders = orders.filter((o) => inDateRange(o.order_date, dStart, dEnd));
+          const rev =
+            dayOrders.reduce((s, o) => s + (Number(o.agreed_selling_price) || 0), 0) +
+            workshops
+              .filter((w) => inDateRange(w.start_date, dStart, dEnd))
+              .reduce((s, w) => s + (Number(w.total_revenue) || 0), 0);
+          const exp =
+            expenses
+              .filter((e) => inDateRange(e.expense_date, dStart, dEnd))
+              .reduce((s, e) => s + (Number(e.amount) || 0), 0) +
+            dayOrders.reduce((s, o) => s + (Number(o.total_direct_cost) || 0), 0) +
+            workshops
+              .filter((w) => inDateRange(w.start_date, dStart, dEnd))
+              .reduce((s, w) => s + (Number(w.total_expenses) || 0), 0) +
+            rents
+              .filter((r) => inDateRange(r.payment_date, dStart, dEnd))
+              .reduce((s, r) => s + (Number(r.amount) || 0), 0) +
+            salaries
+              .filter((sal) => inDateRange(sal.payment_date, dStart, dEnd))
+              .reduce((s, sal) => s + (Number(sal.amount_paid) || 0), 0);
           dailyRevenueChart.push({
             date: `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}`,
             revenue: rev,

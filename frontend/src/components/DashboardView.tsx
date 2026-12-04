@@ -22,6 +22,14 @@ export const DashboardView: React.FC = () => {
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
   const [isCustomOpen, setIsCustomOpen] = useState(false);
+  const [chartMode, setChartMode] = useState<'AREA' | 'BAR'>('AREA');
+
+  const formatAxisCurrency = (val: number) => {
+    if (val >= 1000) {
+      return `₹${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k`;
+    }
+    return `₹${val}`;
+  };
 
   const fetchDashboard = async (
     overrideFilter?: string,
@@ -320,36 +328,124 @@ export const DashboardView: React.FC = () => {
 
       {/* Charts Section */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Daily Revenue vs Expenses Area Chart */}
+        {/* Daily Revenue vs Expenses Chart */}
         <div className="lg:col-span-2 bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
               <h3 className="text-sm font-bold text-slate-800">Daily Revenue vs Expenditure Trend</h3>
-              <p className="text-xs text-slate-400">Order revenue compared against daily business expenses</p>
+              <p className="text-xs text-slate-400">
+                Total revenue compared against daily &amp; direct business expenses (Dual scale in Trend mode)
+              </p>
             </div>
-            <span className="text-xs font-medium text-slate-500">Last 14 Days</span>
+            <div className="flex items-center space-x-2">
+              <div className="bg-slate-100 p-0.5 rounded-lg flex items-center text-[11px] font-medium">
+                <button
+                  type="button"
+                  onClick={() => setChartMode('AREA')}
+                  className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                    chartMode === 'AREA' ? 'bg-white text-blue-600 shadow-2xs font-semibold' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Trend
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMode('BAR')}
+                  className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                    chartMode === 'BAR' ? 'bg-white text-blue-600 shadow-2xs font-semibold' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Bars
+                </button>
+              </div>
+              <span className="text-xs font-medium text-slate-500">Last 14 Days</span>
+            </div>
           </div>
           <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={data?.daily_revenue_chart || []}>
-                <defs>
-                  <linearGradient id="colorRev" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#2563eb" stopOpacity={0.8}/>
-                    <stop offset="95%" stopColor="#2563eb" stopOpacity={0}/>
-                  </linearGradient>
-                  <linearGradient id="colorExp" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#ef4444" stopOpacity={0.8}/>
-                    <stop offset="95%" stopColor="#ef4444" stopOpacity={0}/>
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(val) => `₹${val}`} />
-                <Tooltip formatter={(value: any) => formatCurrency(Number(value))} />
-                <Legend />
-                <Area type="monotone" dataKey="revenue" name="Order Revenue" stroke="#2563eb" fillOpacity={1} fill="url(#colorRev)" />
-                <Area type="monotone" dataKey="expenses" name="Daily Expenses" stroke="#ef4444" fillOpacity={1} fill="url(#colorExp)" />
-              </AreaChart>
+            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+              {chartMode === 'AREA' ? (
+                <AreaChart data={data?.daily_revenue_chart || []}>
+                  <defs>
+                    <linearGradient id="colorRev" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#2563eb" stopOpacity={0.35}/>
+                      <stop offset="95%" stopColor="#2563eb" stopOpacity={0.02}/>
+                    </linearGradient>
+                    <linearGradient id="colorExp" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#ef4444" stopOpacity={0.35}/>
+                      <stop offset="95%" stopColor="#ef4444" stopOpacity={0.02}/>
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                  <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                  <YAxis
+                    yAxisId="rev"
+                    orientation="left"
+                    domain={[0, 'auto']}
+                    tick={{ fontSize: 11, fill: '#2563eb' }}
+                    tickFormatter={formatAxisCurrency}
+                    width={52}
+                  />
+                  <YAxis
+                    yAxisId="exp"
+                    orientation="right"
+                    domain={[0, 'auto']}
+                    tick={{ fontSize: 11, fill: '#ef4444' }}
+                    tickFormatter={formatAxisCurrency}
+                    width={48}
+                  />
+                  <Tooltip formatter={(value: any) => formatCurrency(Number(value))} />
+                  <Legend />
+                  <Area
+                    yAxisId="rev"
+                    type="monotone"
+                    dataKey="revenue"
+                    name="Total Revenue"
+                    stroke="#2563eb"
+                    strokeWidth={2}
+                    dot={{ r: 3, fill: '#2563eb', strokeWidth: 0 }}
+                    activeDot={{ r: 5 }}
+                    fillOpacity={1}
+                    fill="url(#colorRev)"
+                  />
+                  <Area
+                    yAxisId="exp"
+                    type="monotone"
+                    dataKey="expenses"
+                    name="Total Expenses"
+                    stroke="#ef4444"
+                    strokeWidth={2}
+                    dot={{ r: 3, fill: '#ef4444', strokeWidth: 0 }}
+                    activeDot={{ r: 5 }}
+                    fillOpacity={1}
+                    fill="url(#colorExp)"
+                  />
+                </AreaChart>
+              ) : (
+                <BarChart data={data?.daily_revenue_chart || []}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                  <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                  <YAxis
+                    yAxisId="rev"
+                    orientation="left"
+                    domain={[0, 'auto']}
+                    tick={{ fontSize: 11, fill: '#2563eb' }}
+                    tickFormatter={formatAxisCurrency}
+                    width={52}
+                  />
+                  <YAxis
+                    yAxisId="exp"
+                    orientation="right"
+                    domain={[0, 'auto']}
+                    tick={{ fontSize: 11, fill: '#ef4444' }}
+                    tickFormatter={formatAxisCurrency}
+                    width={48}
+                  />
+                  <Tooltip formatter={(value: any) => formatCurrency(Number(value))} />
+                  <Legend />
+                  <Bar yAxisId="rev" dataKey="revenue" name="Total Revenue" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                  <Bar yAxisId="exp" dataKey="expenses" name="Total Expenses" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              )}
             </ResponsiveContainer>
           </div>
         </div>

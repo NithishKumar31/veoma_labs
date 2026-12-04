@@ -131,7 +131,7 @@ def get_dashboard_summary(
     # Can this user view profit figures? If Sub Admin without permission, mask net profit
     can_view_profits = (current_user.role == "SUPER_ADMIN" or (current_user.permissions or {}).get("can_view_profits", False))
 
-    # Daily revenue chart (last 14 days ending at period end)
+    # Daily revenue & expenditure chart (last 14 days ending at period end)
     chart_days = 14
     daily_revenue_chart = []
     base_day = dt_end.date() - timedelta(days=chart_days - 1)
@@ -142,13 +142,25 @@ def get_dashboard_summary(
 
         d_orders = [o for o in orders if d_start <= o.order_date <= d_end]
         d_order_rev = sum((o.agreed_selling_price for o in d_orders), Decimal("0.00"))
+        d_order_direct = sum((o.total_direct_cost for o in d_orders), Decimal("0.00"))
+
+        d_ws = [w for w in workshops if d_start <= w.start_date <= d_end]
+        d_ws_rev = sum((w.total_revenue for w in d_ws), Decimal("0.00"))
+        d_ws_exp = sum((w.total_expenses for w in d_ws), Decimal("0.00"))
+
         d_exp = [e for e in daily_expenses_records if d_start <= e.expense_date <= d_end]
         d_exp_sum = sum((e.amount for e in d_exp), Decimal("0.00"))
 
+        d_rent = [r for r in rent_records if r.payment_date and d_start <= r.payment_date <= d_end]
+        d_rent_sum = sum((r.amount for r in d_rent), Decimal("0.00"))
+
+        d_sal = [s for s in salary_records if s.payment_date and d_start <= s.payment_date <= d_end]
+        d_sal_sum = sum((s.amount_paid for s in d_sal), Decimal("0.00"))
+
         daily_revenue_chart.append({
             "date": cur_day.strftime("%d-%m"),
-            "revenue": float(d_order_rev),
-            "expenses": float(d_exp_sum)
+            "revenue": float(d_order_rev + d_ws_rev),
+            "expenses": float(d_exp_sum + d_order_direct + d_ws_exp + d_rent_sum + d_sal_sum)
         })
 
     # Expense Category breakdown
