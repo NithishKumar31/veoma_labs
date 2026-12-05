@@ -1355,29 +1355,89 @@ export const apiClient = {
   listWorkshops: async (filters?: any): Promise<Workshop[]> => {
     return safeApiCall(
       async () => (await api.get('/api/workshops', { params: filters })).data,
-      () => []
+      async () => {
+        const list = await fetchCollectionOrLocal<Workshop>('workshops', 'veoma_local_workshops');
+        return list.filter((w) => {
+          if (filters?.category && w.category !== filters.category) return false;
+          if (filters?.status && w.status !== filters.status) return false;
+          return true;
+        });
+      }
     );
   },
 
   getWorkshop: async (id: string): Promise<Workshop> => {
     return safeApiCall(
       async () => (await api.get(`/api/workshops/${id}`)).data,
-      () => ({
-        id,
-        title: '3D Workshop',
-        start_date: new Date().toISOString(),
-        status: 'UPCOMING',
-        ticket_price: 1500,
-        participants: [],
-        expenses: []
-      } as unknown as Workshop)
+      async () => {
+        const list = await fetchCollectionOrLocal<Workshop>('workshops', 'veoma_local_workshops');
+        const found = list.find((w) => w.id === id || w.workshop_code === id);
+        if (found) return found;
+        return {
+          id,
+          workshop_code: id,
+          name: '3D Workshop',
+          category: '3D_PRINTING',
+          start_date: new Date().toISOString(),
+          location: 'Veoma Innovation Lab, Chennai',
+          trainer_name: 'R. Selvam',
+          registration_fee: 1500,
+          target_participants: 15,
+          total_participants: 0,
+          total_revenue: 0,
+          total_collected: 0,
+          pending_amount: 0,
+          total_expenses: 0,
+          net_profit: 0,
+          status: 'UPCOMING',
+          participants: [],
+          expenses: []
+        };
+      }
     );
   },
 
   createWorkshop: async (ws: any): Promise<Workshop> => {
     return safeApiCall(
-      async () => (await api.post('/api/workshops', ws)).data,
-      () => ({ id: 'ws-' + Date.now(), ...ws, participants: [], expenses: [] })
+      async () => {
+        const res = await api.post('/api/workshops', ws);
+        try {
+          await setDoc(doc(db, 'workshops', String(res.data.id)), stripUndefined(res.data), { merge: true });
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const existing = await fetchCollectionOrLocal<Workshop>('workshops', 'veoma_local_workshops');
+        const year = new Date().getFullYear();
+        const code = `WS-${year}-${String(existing.length + 1).padStart(4, '0')}`;
+        const newWs: Workshop = {
+          id: 'ws-' + Date.now(),
+          workshop_code: code,
+          name: ws.name?.trim() || 'Workshop',
+          category: ws.category || '3D_PRINTING',
+          start_date: ws.start_date || new Date().toISOString(),
+          end_date: ws.end_date || undefined,
+          location: ws.location?.trim() || 'Veoma Innovation Lab, Chennai',
+          trainer_name: ws.trainer_name?.trim() || 'R. Selvam',
+          registration_fee: Number(ws.registration_fee) || 0,
+          target_participants: Number(ws.target_participants) || 15,
+          total_participants: 0,
+          total_revenue: 0,
+          total_collected: 0,
+          pending_amount: 0,
+          total_expenses: 0,
+          net_profit: 0,
+          status: 'UPCOMING',
+          notes: ws.notes || undefined,
+          participants: [],
+          expenses: []
+        };
+        try {
+          await setDoc(doc(db, 'workshops', newWs.id), stripUndefined(newWs), { merge: true });
+        } catch {}
+        localStorage.setItem('veoma_local_workshops', JSON.stringify([newWs, ...existing]));
+        return newWs;
+      }
     );
   },
 
@@ -1394,6 +1454,8 @@ export const apiClient = {
         try {
           await deleteDoc(doc(db, 'workshops', String(id)));
         } catch {}
+        const existing = await fetchCollectionOrLocal<Workshop>('workshops', 'veoma_local_workshops');
+        localStorage.setItem('veoma_local_workshops', JSON.stringify(existing.filter((w) => w.id !== id && w.workshop_code !== id)));
         return { success: true };
       }
     );
@@ -1402,14 +1464,76 @@ export const apiClient = {
   addParticipant: async (wsId: string, part: any) => {
     return safeApiCall(
       async () => (await api.post(`/api/workshops/${wsId}/participants`, part)).data,
-      () => ({ id: 'part-' + Date.now(), ...part })
+      async () => {
+        const existing = await fetchCollectionOrLocal<Workshop>('workshops', 'veoma_local_workshops');
+        const idx = existing.findIndex((w) => w.id === wsId || w.workshop_code === wsId);
+        const feeAgreed = Number(part.fee_agreed) || 0;
+        const amountPaid = Number(part.amount_paid) || 0;
+        const balance = roundMoney(feeAgreed - amountPaid);
+        const payStatus = amountPaid >= feeAgreed ? 'PAID' : (amountPaid > 0 ? 'PARTIAL' : 'UNPAID');
+        const newPart = {
+          id: 'part-' + Date.now(),
+          workshop_id: wsId,
+          participant_name: part.participant_name?.trim() || 'Attendee',
+          phone: part.phone?.trim() || '',
+          email: part.email || undefined,
+          fee_agreed: feeAgreed,
+          amount_paid: amountPaid,
+          balance,
+          payment_status: payStatus,
+          notes: part.notes
+        };
+        if (idx !== -1) {
+          const ws = { ...existing[idx] };
+          const parts = [...(ws.participants || []), newPart];
+          ws.participants = parts;
+          ws.total_participants = parts.length;
+          ws.total_revenue = roundMoney(parts.reduce((s, p) => s + (Number(p.fee_agreed) || 0), 0));
+          ws.total_collected = roundMoney(parts.reduce((s, p) => s + (Number(p.amount_paid) || 0), 0));
+          ws.pending_amount = roundMoney(ws.total_revenue - ws.total_collected);
+          ws.net_profit = roundMoney(ws.total_revenue - (Number(ws.total_expenses) || 0));
+          existing[idx] = ws;
+          try {
+            await setDoc(doc(db, 'workshops', String(ws.id)), stripUndefined(ws), { merge: true });
+          } catch {}
+          localStorage.setItem('veoma_local_workshops', JSON.stringify(existing));
+        }
+        return newPart;
+      }
     );
   },
 
   addWorkshopExpense: async (wsId: string, exp: any) => {
     return safeApiCall(
       async () => (await api.post(`/api/workshops/${wsId}/expenses`, exp)).data,
-      () => ({ id: 'wexp-' + Date.now(), ...exp })
+      async () => {
+        const existing = await fetchCollectionOrLocal<Workshop>('workshops', 'veoma_local_workshops');
+        const idx = existing.findIndex((w) => w.id === wsId || w.workshop_code === wsId);
+        const newExp = {
+          id: 'wexp-' + Date.now(),
+          workshop_id: wsId,
+          expense_date: exp.expense_date || new Date().toISOString(),
+          category: exp.category || 'OTHER',
+          description: exp.description?.trim() || 'Expense',
+          amount: Number(exp.amount) || 0,
+          payment_method: exp.payment_method || 'UPI',
+          paid_to: exp.paid_to || undefined,
+          notes: exp.notes || undefined
+        };
+        if (idx !== -1) {
+          const ws = { ...existing[idx] };
+          const exps = [...(ws.expenses || []), newExp];
+          ws.expenses = exps;
+          ws.total_expenses = roundMoney(exps.reduce((s, e) => s + (Number(e.amount) || 0), 0));
+          ws.net_profit = roundMoney((Number(ws.total_revenue) || 0) - ws.total_expenses);
+          existing[idx] = ws;
+          try {
+            await setDoc(doc(db, 'workshops', String(ws.id)), stripUndefined(ws), { merge: true });
+          } catch {}
+          localStorage.setItem('veoma_local_workshops', JSON.stringify(existing));
+        }
+        return newExp;
+      }
     );
   },
 
@@ -1687,21 +1811,37 @@ export const apiClient = {
 
   syncAllToFirebase: async () => {
     try {
-      const [orders, customers, printers] = await Promise.all([
+      const [orders, customers, printers, expenses, workshops, employees, salaries, rents, recurring] = await Promise.all([
         apiClient.listOrders(),
         apiClient.listCustomers(),
-        apiClient.listPrinters()
+        apiClient.listPrinters(),
+        apiClient.listExpenses(),
+        apiClient.listWorkshops(),
+        apiClient.listEmployees(),
+        apiClient.listSalaries(),
+        apiClient.listRentRecords(),
+        apiClient.listRecurringExpenses()
       ]);
-      for (const c of customers) {
-        await setDoc(doc(db, 'customers', String(c.id)), stripUndefined(c), { merge: true });
-      }
-      for (const o of orders) {
-        await setDoc(doc(db, 'orders', String(o.id)), stripUndefined(o), { merge: true });
-      }
-      for (const p of printers) {
-        await setDoc(doc(db, 'printers', String(p.id)), stripUndefined(p), { merge: true });
-      }
-      return { success: true, total: orders.length + customers.length + printers.length };
+      const syncCollection = async (colName: string, rows: any[]) => {
+        for (const row of rows) {
+          await setDoc(doc(db, colName, String(row.id)), stripUndefined(row), { merge: true });
+        }
+      };
+      await Promise.all([
+        syncCollection('customers', customers),
+        syncCollection('orders', orders),
+        syncCollection('printers', printers),
+        syncCollection('expenses', expenses),
+        syncCollection('workshops', workshops),
+        syncCollection('employees', employees),
+        syncCollection('salaries', salaries),
+        syncCollection('rent_records', rents),
+        syncCollection('recurring_expenses', recurring)
+      ]);
+      return {
+        success: true,
+        total: orders.length + customers.length + printers.length + expenses.length + workshops.length + employees.length + salaries.length + rents.length + recurring.length
+      };
     } catch (err: any) {
       console.error('Manual Firestore sync error:', err);
       throw err;

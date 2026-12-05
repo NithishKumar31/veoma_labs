@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   GraduationCap, Plus, Users, Calendar, MapPin, DollarSign,
-  CheckCircle2, Clock, X, AlertCircle, TrendingUp, Trash2
+  CheckCircle2, Clock, X, AlertCircle, TrendingUp, Trash2, RefreshCw
 } from 'lucide-react';
 import { apiClient } from '../services/api';
 import { Workshop } from '../types';
@@ -16,11 +16,13 @@ export const WorkshopsView: React.FC = () => {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [participantModalOpen, setParticipantModalOpen] = useState(false);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   // Create Workshop Form
   const [name, setName] = useState('');
   const [category, setCategory] = useState('3D_PRINTING');
-  const [startDate, setStartDate] = useState('');
+  const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10));
   const [location, setLocation] = useState('Veoma Innovation Lab, Chennai');
   const [trainerName, setTrainerName] = useState('R. Selvam');
   const [registrationFee, setRegistrationFee] = useState('1500');
@@ -75,21 +77,47 @@ export const WorkshopsView: React.FC = () => {
 
   const handleCreateWorkshop = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+
+    if (!name.trim()) {
+      setFormError('Please enter a Workshop Name.');
+      return;
+    }
+    if (!startDate) {
+      setFormError('Please select a Start Date.');
+      return;
+    }
+    const parsedDate = new Date(startDate);
+    if (isNaN(parsedDate.getTime())) {
+      setFormError('Invalid Start Date selected.');
+      return;
+    }
+
+    setSubmitting(true);
     try {
       await apiClient.createWorkshop({
-        name,
+        name: name.trim(),
         category,
-        start_date: new Date(startDate).toISOString(),
-        location,
-        trainer_name: trainerName,
-        registration_fee: Number(registrationFee),
-        target_participants: Number(targetParticipants),
-        notes: notes || undefined
+        start_date: parsedDate.toISOString(),
+        location: location.trim() || 'Veoma Innovation Lab, Chennai',
+        trainer_name: trainerName.trim() || 'R. Selvam',
+        registration_fee: Number(registrationFee) || 0,
+        target_participants: Number(targetParticipants) || 15,
+        notes: notes.trim() || undefined
       });
       setCreateModalOpen(false);
-      fetchWorkshops();
+      setName('');
+      setStartDate(new Date().toISOString().slice(0, 10));
+      setNotes('');
+      await fetchWorkshops();
     } catch (err: any) {
-      alert(err.response?.data?.detail || 'Failed to create workshop');
+      const detail = err?.response?.data?.detail;
+      const msg = Array.isArray(detail)
+        ? detail.map((d: any) => d.msg).join(', ')
+        : detail || err?.message || 'Failed to create workshop';
+      setFormError(String(msg));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -141,16 +169,39 @@ export const WorkshopsView: React.FC = () => {
             3D Printing, 3D Designing & 3D Scanning Workshops with isolated profitability
           </p>
         </div>
-        <button
-          onClick={() => setCreateModalOpen(true)}
-          className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-xs"
-        >
-          <Plus size={15} />
-          <span>New Workshop</span>
-        </button>
+        <div className="flex items-center space-x-2">
+          <button
+            type="button"
+            onClick={fetchWorkshops}
+            disabled={loading}
+            title="Refresh Workshops"
+            className="p-2 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 border border-slate-200 transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={15} className={loading ? 'animate-spin text-blue-600' : ''} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setFormError(null);
+              if (!startDate) setStartDate(new Date().toISOString().slice(0, 10));
+              setCreateModalOpen(true);
+            }}
+            className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-xs cursor-pointer"
+          >
+            <Plus size={15} />
+            <span>New Workshop</span>
+          </button>
+        </div>
       </div>
 
       {/* Workshop Cards Grid */}
+      {workshops.length === 0 && !loading ? (
+        <div className="bg-white p-10 rounded-xl border border-slate-200 text-center space-y-2">
+          <GraduationCap className="w-10 h-10 text-slate-300 mx-auto" />
+          <p className="text-sm font-semibold text-slate-700">No workshops scheduled yet</p>
+          <p className="text-xs text-slate-400">Click "+ New Workshop" above to schedule a training session.</p>
+        </div>
+      ) : null}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {workshops.map((w) => (
           <div
@@ -362,6 +413,12 @@ export const WorkshopsView: React.FC = () => {
             </div>
 
             <form onSubmit={handleCreateWorkshop} className="p-5 space-y-3 text-xs">
+              {formError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg flex items-center space-x-2">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{formError}</span>
+                </div>
+              )}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Workshop Name *</label>
                 <input
@@ -447,15 +504,16 @@ export const WorkshopsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setCreateModalOpen(false)}
-                  className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg font-semibold"
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-semibold cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold shadow-sm"
+                  disabled={submitting}
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg font-semibold shadow-sm cursor-pointer"
                 >
-                  Create Workshop
+                  {submitting ? 'Creating...' : 'Create Workshop'}
                 </button>
               </div>
             </form>

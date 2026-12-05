@@ -16,8 +16,17 @@ router = APIRouter(prefix="/api/workshops", tags=["Workshops"])
 
 def generate_workshop_code(db: Session) -> str:
     year = datetime.utcnow().year
-    count = db.query(Workshop).filter(Workshop.workshop_code.like(f"WS-{year}-%")).count()
-    return f"WS-{year}-{count + 1:04d}"
+    prefix = f"WS-{year}-"
+    existing_codes = [w[0] for w in db.query(Workshop.workshop_code).filter(Workshop.workshop_code.like(f"{prefix}%")).all()]
+    max_num = 0
+    for code in existing_codes:
+        try:
+            num = int(code.replace(prefix, ""))
+            if num > max_num:
+                max_num = num
+        except ValueError:
+            pass
+    return f"{prefix}{max_num + 1:04d}"
 
 @router.get("", response_model=List[WorkshopResponse])
 def list_workshops(
