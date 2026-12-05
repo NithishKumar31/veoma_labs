@@ -1099,84 +1099,255 @@ export const apiClient = {
   listEmployees: async (): Promise<Employee[]> => {
     return safeApiCall(
       async () => (await api.get('/api/finance/employees')).data,
-      () => []
+      async () => fetchCollectionOrLocal<Employee>('employees', 'veoma_local_employees')
     );
   },
 
   addEmployee: async (emp: any): Promise<Employee> => {
     return safeApiCall(
-      async () => (await api.post('/api/finance/employees', emp)).data,
-      () => ({ id: 'emp-' + Date.now(), ...emp, is_active: true })
+      async () => {
+        const res = await api.post('/api/finance/employees', emp);
+        try {
+          await setDoc(doc(db, 'employees', String(res.data.id)), stripUndefined(res.data), { merge: true });
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const existing = await fetchCollectionOrLocal<Employee>('employees', 'veoma_local_employees');
+        const newEmp: Employee = {
+          id: 'emp-' + Date.now(),
+          employee_id: emp.employee_id?.trim() || `VOM-EMP-${String(existing.length + 1).padStart(2, '0')}`,
+          full_name: emp.full_name?.trim() || 'Employee',
+          designation: emp.designation?.trim() || 'Staff',
+          phone: emp.phone?.trim() || '',
+          email: emp.email || undefined,
+          base_salary: Number(emp.base_salary) || 0,
+          joining_date: new Date().toISOString(),
+          is_active: true
+        };
+        try {
+          await setDoc(doc(db, 'employees', newEmp.id), stripUndefined(newEmp), { merge: true });
+        } catch {}
+        const updated = [newEmp, ...existing];
+        localStorage.setItem('veoma_local_employees', JSON.stringify(updated));
+        return newEmp;
+      }
     );
   },
 
   deleteEmployee: async (id: string) => {
     return safeApiCall(
-      async () => (await api.delete(`/api/finance/employees/${id}`)).data,
-      () => ({ success: true })
+      async () => {
+        const res = await api.delete(`/api/finance/employees/${id}`);
+        try {
+          await deleteDoc(doc(db, 'employees', String(id)));
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        try {
+          await deleteDoc(doc(db, 'employees', String(id)));
+        } catch {}
+        const existing = await fetchCollectionOrLocal<Employee>('employees', 'veoma_local_employees');
+        localStorage.setItem('veoma_local_employees', JSON.stringify(existing.filter((e) => e.id !== id)));
+        return { success: true };
+      }
     );
   },
 
   listSalaries: async (month?: string): Promise<SalaryRecord[]> => {
     return safeApiCall(
       async () => (await api.get('/api/finance/salaries', { params: { month } })).data,
-      () => []
+      async () => {
+        const list = await fetchCollectionOrLocal<SalaryRecord>('salaries', 'veoma_local_salaries');
+        return month ? list.filter((s) => s.salary_month === month) : list;
+      }
     );
   },
 
   recordSalary: async (sal: any): Promise<SalaryRecord> => {
     return safeApiCall(
-      async () => (await api.post('/api/finance/salaries', sal)).data,
-      () => ({ id: 'sal-' + Date.now(), ...sal, paid_date: new Date().toISOString() })
+      async () => {
+        const res = await api.post('/api/finance/salaries', sal);
+        try {
+          await setDoc(doc(db, 'salaries', String(res.data.id)), stripUndefined(res.data), { merge: true });
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const [existingSal, emps] = await Promise.all([
+          fetchCollectionOrLocal<SalaryRecord>('salaries', 'veoma_local_salaries'),
+          fetchCollectionOrLocal<Employee>('employees', 'veoma_local_employees')
+        ]);
+        const emp = emps.find((e) => e.id === sal.employee_id);
+        const duplicate = existingSal.find((s) => s.employee_id === sal.employee_id && s.salary_month === sal.salary_month);
+        if (duplicate) {
+          throw new Error(`Salary record already exists for ${emp?.full_name || 'this employee'} for ${sal.salary_month}`);
+        }
+        const base = Number(sal.base_salary) || 0;
+        const add = Number(sal.additional_payments) || 0;
+        const ded = Number(sal.deductions) || 0;
+        const totalPayable = roundMoney(base + add - ded);
+        const paid = roundMoney(Number(sal.amount_paid) || 0);
+        const rem = roundMoney(totalPayable - paid);
+        const status = paid >= totalPayable ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'UNPAID');
+        const newSal: SalaryRecord = {
+          id: 'sal-' + Date.now(),
+          employee_id: sal.employee_id,
+          employee_name: emp?.full_name || sal.employee_name || 'Employee',
+          salary_month: sal.salary_month,
+          base_salary: base,
+          additional_payments: add,
+          deductions: ded,
+          total_payable: totalPayable,
+          amount_paid: paid,
+          remaining_balance: rem,
+          payment_status: status,
+          payment_date: paid > 0 ? new Date().toISOString() : undefined,
+          payment_method: sal.payment_method || 'BANK_TRANSFER',
+          notes: sal.notes
+        };
+        try {
+          await setDoc(doc(db, 'salaries', newSal.id), stripUndefined(newSal), { merge: true });
+        } catch {}
+        localStorage.setItem('veoma_local_salaries', JSON.stringify([newSal, ...existingSal]));
+        return newSal;
+      }
     );
   },
 
   deleteSalary: async (id: string) => {
     return safeApiCall(
-      async () => (await api.delete(`/api/finance/salaries/${id}`)).data,
-      () => ({ success: true })
+      async () => {
+        const res = await api.delete(`/api/finance/salaries/${id}`);
+        try {
+          await deleteDoc(doc(db, 'salaries', String(id)));
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        try {
+          await deleteDoc(doc(db, 'salaries', String(id)));
+        } catch {}
+        const existing = await fetchCollectionOrLocal<SalaryRecord>('salaries', 'veoma_local_salaries');
+        localStorage.setItem('veoma_local_salaries', JSON.stringify(existing.filter((s) => s.id !== id)));
+        return { success: true };
+      }
     );
   },
 
   listRentRecords: async (): Promise<RentRecord[]> => {
     return safeApiCall(
       async () => (await api.get('/api/finance/rent')).data,
-      () => []
+      async () => fetchCollectionOrLocal<RentRecord>('rent_records', 'veoma_local_rent')
     );
   },
 
   recordRent: async (rent: any): Promise<RentRecord> => {
     return safeApiCall(
-      async () => (await api.post('/api/finance/rent', rent)).data,
-      () => ({ id: 'rent-' + Date.now(), ...rent, paid_date: new Date().toISOString() })
+      async () => {
+        const res = await api.post('/api/finance/rent', rent);
+        try {
+          await setDoc(doc(db, 'rent_records', String(res.data.id)), stripUndefined(res.data), { merge: true });
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const existing = await fetchCollectionOrLocal<RentRecord>('rent_records', 'veoma_local_rent');
+        if (existing.some((r) => r.rent_month === rent.rent_month?.trim())) {
+          throw new Error(`Rent for month ${rent.rent_month} has already been recorded.`);
+        }
+        const newRent: RentRecord = {
+          id: 'rent-' + Date.now(),
+          rent_month: rent.rent_month?.trim(),
+          amount: Number(rent.amount) || 0,
+          payment_date: new Date().toISOString(),
+          payment_method: rent.payment_method || 'BANK_TRANSFER',
+          paid_to: rent.paid_to || 'Landlord',
+          notes: rent.notes
+        };
+        try {
+          await setDoc(doc(db, 'rent_records', newRent.id), stripUndefined(newRent), { merge: true });
+        } catch {}
+        localStorage.setItem('veoma_local_rent', JSON.stringify([newRent, ...existing]));
+        return newRent;
+      }
     );
   },
 
   deleteRent: async (id: string) => {
     return safeApiCall(
-      async () => (await api.delete(`/api/finance/rent/${id}`)).data,
-      () => ({ success: true })
+      async () => {
+        const res = await api.delete(`/api/finance/rent/${id}`);
+        try {
+          await deleteDoc(doc(db, 'rent_records', String(id)));
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        try {
+          await deleteDoc(doc(db, 'rent_records', String(id)));
+        } catch {}
+        const existing = await fetchCollectionOrLocal<RentRecord>('rent_records', 'veoma_local_rent');
+        localStorage.setItem('veoma_local_rent', JSON.stringify(existing.filter((r) => r.id !== id)));
+        return { success: true };
+      }
     );
   },
 
   listRecurringExpenses: async (): Promise<RecurringExpense[]> => {
     return safeApiCall(
       async () => (await api.get('/api/finance/recurring')).data,
-      () => []
+      async () => fetchCollectionOrLocal<RecurringExpense>('recurring_expenses', 'veoma_local_recurring')
     );
   },
 
   addRecurringExpense: async (rec: any): Promise<RecurringExpense> => {
     return safeApiCall(
-      async () => (await api.post('/api/finance/recurring', rec)).data,
-      () => ({ id: 'rec-' + Date.now(), ...rec, is_active: true })
+      async () => {
+        const res = await api.post('/api/finance/recurring', rec);
+        try {
+          await setDoc(doc(db, 'recurring_expenses', String(res.data.id)), stripUndefined(res.data), { merge: true });
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const existing = await fetchCollectionOrLocal<RecurringExpense>('recurring_expenses', 'veoma_local_recurring');
+        const newRec: RecurringExpense = {
+          id: 'rec-' + Date.now(),
+          name: rec.name?.trim(),
+          category: rec.category?.trim() || 'General',
+          monthly_amount: Number(rec.monthly_amount) || 0,
+          default_day_of_month: rec.default_day_of_month || 1,
+          is_active: true,
+          notes: rec.notes
+        };
+        try {
+          await setDoc(doc(db, 'recurring_expenses', newRec.id), stripUndefined(newRec), { merge: true });
+        } catch {}
+        localStorage.setItem('veoma_local_recurring', JSON.stringify([newRec, ...existing]));
+        return newRec;
+      }
     );
   },
 
   deleteRecurringExpense: async (id: string) => {
     return safeApiCall(
-      async () => (await api.delete(`/api/finance/recurring/${id}`)).data,
-      () => ({ success: true })
+      async () => {
+        const res = await api.delete(`/api/finance/recurring/${id}`);
+        try {
+          await deleteDoc(doc(db, 'recurring_expenses', String(id)));
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        try {
+          await deleteDoc(doc(db, 'recurring_expenses', String(id)));
+        } catch {}
+        const existing = await fetchCollectionOrLocal<RecurringExpense>('recurring_expenses', 'veoma_local_recurring');
+        localStorage.setItem('veoma_local_recurring', JSON.stringify(existing.filter((r) => r.id !== id)));
+        return { success: true };
+      }
     );
   },
 

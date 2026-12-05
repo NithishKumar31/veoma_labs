@@ -28,14 +28,18 @@ def add_employee(
     db: Session = Depends(get_db),
     admin: User = Depends(require_super_admin)
 ):
-    if db.query(Employee).filter(Employee.employee_id == emp_in.employee_id.strip()).first():
+    emp_code = emp_in.employee_id.strip()
+    if not emp_code:
+        count = db.query(Employee).count()
+        emp_code = f"VOM-EMP-{count + 1:02d}"
+    if db.query(Employee).filter(Employee.employee_id == emp_code).first():
         raise HTTPException(status_code=400, detail="Employee ID already exists")
 
     emp = Employee(
-        employee_id=emp_in.employee_id.strip(),
+        employee_id=emp_code,
         full_name=emp_in.full_name.strip(),
-        designation=emp_in.designation.strip(),
-        phone=emp_in.phone.strip(),
+        designation=emp_in.designation.strip() or "Staff",
+        phone=(emp_in.phone or "").strip(),
         email=emp_in.email.strip() if emp_in.email else None,
         base_salary=emp_in.base_salary,
         joining_date=emp_in.joining_date or datetime.utcnow(),

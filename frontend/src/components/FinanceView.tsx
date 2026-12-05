@@ -40,6 +40,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ currentUser }) => {
 
   // Salary Entry Form
   const [salEmployeeId, setSalEmployeeId] = useState('');
+  const [inlineNewEmployee, setInlineNewEmployee] = useState(false);
+  const [inlineEmpName, setInlineEmpName] = useState('');
+  const [inlineEmpDesignation, setInlineEmpDesignation] = useState('3D Printing Specialist');
+  const [inlineEmpPhone, setInlineEmpPhone] = useState('');
   const [salMonth, setSalMonth] = useState(new Date().toISOString().slice(0, 7));
   const [salBase, setSalBase] = useState('20000');
   const [salAdd, setSalAdd] = useState('0');
@@ -83,10 +87,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ currentUser }) => {
   const handleAddEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiClient.addEmployee({
-        employee_id: empId.trim(),
+      const created = await apiClient.addEmployee({
+        employee_id: empId.trim() || `VOM-EMP-${String(employees.length + 1).padStart(2, '0')}`,
         full_name: empName.trim(),
-        designation: empDesignation.trim(),
+        designation: empDesignation.trim() || '3D Printing Specialist',
         phone: empPhone.trim(),
         base_salary: Number(empSalary)
       });
@@ -94,17 +98,53 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ currentUser }) => {
       setEmpId('');
       setEmpName('');
       setEmpPhone('');
+      setSalEmployeeId(created.id);
+      setSalBase(String(created.base_salary));
+      setSalPaid(String(created.base_salary));
+      setInlineNewEmployee(false);
       fetchData();
     } catch (err: any) {
-      alert(err.response?.data?.detail || 'Failed to add employee');
+      alert(err.response?.data?.detail || err.message || 'Failed to add employee');
+    }
+  };
+
+  const handleDeleteEmployee = async (id: string, name: string) => {
+    if (!window.confirm(`Delete employee "${name}"?`)) return;
+    try {
+      await apiClient.deleteEmployee(id);
+      if (salEmployeeId === id) setSalEmployeeId('');
+      fetchData();
+    } catch (err: any) {
+      alert(err.response?.data?.detail || err.message || 'Failed to delete employee');
     }
   };
 
   const handleRecordSalary = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      let targetEmpId = salEmployeeId;
+      if (inlineNewEmployee || employees.length === 0) {
+        if (!inlineEmpName.trim()) {
+          alert('Please enter the employee full name.');
+          return;
+        }
+        const createdEmp = await apiClient.addEmployee({
+          employee_id: `VOM-EMP-${String(employees.length + 1).padStart(2, '0')}`,
+          full_name: inlineEmpName.trim(),
+          designation: inlineEmpDesignation.trim() || 'Staff',
+          phone: inlineEmpPhone.trim(),
+          base_salary: Number(salBase) || 0
+        });
+        targetEmpId = createdEmp.id;
+      }
+
+      if (!targetEmpId) {
+        alert('Please select an employee or add a new employee first.');
+        return;
+      }
+
       await apiClient.recordSalary({
-        employee_id: salEmployeeId,
+        employee_id: targetEmpId,
         salary_month: salMonth,
         base_salary: Number(salBase),
         additional_payments: Number(salAdd),
@@ -113,9 +153,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ currentUser }) => {
         payment_method: salMethod
       });
       setSalaryModalOpen(false);
+      setInlineNewEmployee(false);
+      setInlineEmpName('');
+      setInlineEmpPhone('');
       fetchData();
     } catch (err: any) {
-      alert(err.response?.data?.detail || 'Failed to record salary');
+      alert(err.response?.data?.detail || err.message || 'Failed to record salary');
     }
   };
 
@@ -237,25 +280,79 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ currentUser }) => {
 
             <div className="flex items-center space-x-2">
               <button
-                onClick={() => setEmployeeModalOpen(true)}
-                className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold border border-slate-300 transition"
+                type="button"
+                onClick={() => {
+                  setEmpId(`VOM-EMP-${String(employees.length + 1).padStart(2, '0')}`);
+                  setEmployeeModalOpen(true);
+                }}
+                className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold border border-slate-300 transition cursor-pointer"
               >
                 + Add Employee
               </button>
               <button
+                type="button"
                 onClick={() => {
                   if (employees.length > 0) {
+                    setInlineNewEmployee(false);
                     setSalEmployeeId(employees[0].id);
                     setSalBase(String(employees[0].base_salary));
+                    setSalPaid(String(employees[0].base_salary));
+                  } else {
+                    setInlineNewEmployee(true);
+                    setSalEmployeeId('');
                   }
                   setSalaryModalOpen(true);
                 }}
-                className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-xs transition"
+                className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-xs transition cursor-pointer"
               >
                 + Record Monthly Salary
               </button>
             </div>
           </div>
+
+          {/* Registered Employees Quick Strip */}
+          {employees.length > 0 && (
+            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  Registered Employees ({employees.length})
+                </h4>
+                <span className="text-[11px] text-slate-400">Click an employee to pay salary</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {employees.map((em) => (
+                  <div
+                    key={em.id}
+                    className="flex items-center space-x-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInlineNewEmployee(false);
+                        setSalEmployeeId(em.id);
+                        setSalBase(String(em.base_salary));
+                        setSalPaid(String(em.base_salary));
+                        setSalaryModalOpen(true);
+                      }}
+                      className="text-left hover:text-blue-600 transition cursor-pointer"
+                      title="Record salary for this employee"
+                    >
+                      <span className="font-bold text-slate-800">{em.full_name}</span>
+                      <span className="text-slate-400 ml-1.5">({em.designation} • ₹{em.base_salary})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteEmployee(em.id, em.full_name)}
+                      className="text-slate-400 hover:text-rose-600 p-0.5 rounded transition cursor-pointer"
+                      title="Remove employee"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
@@ -518,25 +615,73 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ currentUser }) => {
 
             <form onSubmit={handleRecordSalary} className="p-5 space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Employee *</label>
-                <select
-                  value={salEmployeeId}
-                  onChange={(e) => {
-                    setSalEmployeeId(e.target.value);
-                    const emp = employees.find((em) => em.id === e.target.value);
-                    if (emp) {
-                      setSalBase(String(emp.base_salary));
-                      setSalPaid(String(emp.base_salary));
-                    }
-                  }}
-                  className="w-full p-2 border border-slate-300 rounded-lg font-medium"
-                >
-                  {employees.map((em) => (
-                    <option key={em.id} value={em.id}>
-                      {em.full_name} ({em.designation}) - Base: ₹{em.base_salary}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-semibold text-slate-700">Employee *</label>
+                  <button
+                    type="button"
+                    onClick={() => setInlineNewEmployee(!inlineNewEmployee)}
+                    className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                  >
+                    {inlineNewEmployee
+                      ? (employees.length > 0 ? '← Select Existing Employee' : '← Back to Dropdown')
+                      : '+ Add New Employee'}
+                  </button>
+                </div>
+
+                {!inlineNewEmployee && employees.length > 0 ? (
+                  <select
+                    required
+                    value={salEmployeeId}
+                    onChange={(e) => {
+                      setSalEmployeeId(e.target.value);
+                      const emp = employees.find((em) => em.id === e.target.value);
+                      if (emp) {
+                        setSalBase(String(emp.base_salary));
+                        setSalPaid(String(emp.base_salary));
+                      }
+                    }}
+                    className="w-full p-2 border border-slate-300 rounded-lg font-medium bg-white"
+                  >
+                    <option value="">-- Select Employee --</option>
+                    {employees.map((em) => (
+                      <option key={em.id} value={em.id}>
+                        {em.full_name} ({em.designation}) - Base: ₹{em.base_salary}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                    <p className="text-[11px] font-medium text-blue-700">
+                      {employees.length === 0
+                        ? 'No employees added yet — enter employee details below:'
+                        : 'Create & select a new employee:'}
+                    </p>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Employee Full Name * (e.g. Anbarasan M)"
+                      value={inlineEmpName}
+                      onChange={(e) => setInlineEmpName(e.target.value)}
+                      className="w-full p-2 border border-slate-300 rounded-lg bg-white font-medium"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        placeholder="Designation (e.g. 3D Technician)"
+                        value={inlineEmpDesignation}
+                        onChange={(e) => setInlineEmpDesignation(e.target.value)}
+                        className="w-full p-2 border border-slate-300 rounded-lg bg-white"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Phone (Optional)"
+                        value={inlineEmpPhone}
+                        onChange={(e) => setInlineEmpPhone(e.target.value)}
+                        className="w-full p-2 border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2">
