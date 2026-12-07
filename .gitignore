@@ -13,6 +13,7 @@ venv/
 node_modules/
 dist/
 .DS_Store
+*.timestamp-*.mjs
 
 # Uploads & Backups (optional to keep clean)
 backend/uploads/*.png
