@@ -61,11 +61,11 @@ export const WorkshopsView: React.FC = () => {
     fetchWorkshops();
   }, []);
 
-  const handleDeleteWorkshop = async (e: React.MouseEvent, id: string, wsName: string) => {
+  const handleDeleteWorkshop = async (e: React.MouseEvent, id: string, _wsName: string) => {
     e.stopPropagation();
-    if (!window.confirm(`Are you sure you want to permanently delete workshop "${wsName}"?`)) return;
     try {
       await apiClient.deleteWorkshop(id);
+      setWorkshops((prev) => prev.filter((w) => w.id !== id && w.workshop_code !== id));
       fetchWorkshops();
       if (selectedWorkshop && (selectedWorkshop.id === id || selectedWorkshop.workshop_code === id)) {
         setSelectedWorkshop(null);

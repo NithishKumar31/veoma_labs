@@ -131,9 +131,9 @@ export const UserManagementView: React.FC = () => {
       alert('The primary Super Admin account cannot be deleted.');
       return;
     }
-    if (!window.confirm(`Are you sure you want to permanently delete user "${u.username}"?`)) return;
     try {
       await apiClient.deleteUser(u.id);
+      setUsers((prev) => prev.filter((usr) => usr.id !== u.id));
       fetchUsers();
     } catch (err: any) {
       alert(err.response?.data?.detail || 'Failed to delete user');

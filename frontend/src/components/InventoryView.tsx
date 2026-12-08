@@ -98,10 +98,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ currentUser }) => 
     }
   };
 
-  const handleDeleteItem = async (id: string, name: string) => {
-    if (!window.confirm(`Are you sure you want to permanently delete "${name}" from inventory?`)) return;
+  const handleDeleteItem = async (id: string, _name: string) => {
     try {
       await apiClient.deleteInventoryItem(id);
+      setItems((prev) => prev.filter((i) => i.id !== id));
       fetchInventory();
     } catch (err: any) {
       alert(err.response?.data?.detail || err.message || 'Failed to delete inventory item');

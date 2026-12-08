@@ -56,10 +56,10 @@ export const SettingsView: React.FC = () => {
     }
   };
 
-  const handleDeleteRate = async (id: string, mat: string) => {
-    if (!window.confirm(`Are you sure you want to delete material rate for ${mat}?`)) return;
+  const handleDeleteRate = async (id: string, _mat: string) => {
     try {
       await apiClient.deleteMaterialRate(id);
+      setMaterialRates((prev) => prev.filter((r) => r.id !== id));
       fetchSettingsAndBackups();
     } catch (err: any) {
       alert(err.response?.data?.detail || err.message || 'Failed to delete material rate');

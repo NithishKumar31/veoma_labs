@@ -68,10 +68,10 @@ export const PrintersView: React.FC<PrintersViewProps> = ({ currentUser }) => {
     }
   };
 
-  const handleDeletePrinter = async (id: string, printerName: string) => {
-    if (!window.confirm(`Are you sure you want to permanently delete printer "${printerName}"?`)) return;
+  const handleDeletePrinter = async (id: string, _printerName: string) => {
     try {
       await apiClient.deletePrinter(id);
+      setPrinters((prev) => prev.filter((p) => p.id !== id));
       fetchPrinters();
     } catch (err: any) {
       alert(err.response?.data?.detail || err.message || 'Failed to delete printer');

@@ -108,10 +108,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ currentUser }) => {
     }
   };
 
-  const handleDeleteEmployee = async (id: string, name: string) => {
-    if (!window.confirm(`Delete employee "${name}"?`)) return;
+  const handleDeleteEmployee = async (id: string, _name: string) => {
     try {
       await apiClient.deleteEmployee(id);
+      setEmployees((prev) => prev.filter((emp) => emp.id !== id));
       if (salEmployeeId === id) setSalEmployeeId('');
       fetchData();
     } catch (err: any) {
@@ -193,30 +193,30 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ currentUser }) => {
     }
   };
 
-  const handleDeleteSalary = async (id: string, empName?: string) => {
-    if (!window.confirm(`Delete salary record for ${empName || 'this employee'}?`)) return;
+  const handleDeleteSalary = async (id: string, _empName?: string) => {
     try {
       await apiClient.deleteSalary(id);
+      setSalaries((prev) => prev.filter((s) => s.id !== id));
       fetchData();
     } catch (err: any) {
       alert(err.response?.data?.detail || err.message || 'Failed to delete salary');
     }
   };
 
-  const handleDeleteRent = async (id: string, month: string) => {
-    if (!window.confirm(`Delete rent record for ${month}?`)) return;
+  const handleDeleteRent = async (id: string, _month: string) => {
     try {
       await apiClient.deleteRent(id);
+      setRentRecords((prev) => prev.filter((r) => r.id !== id));
       fetchData();
     } catch (err: any) {
       alert(err.response?.data?.detail || err.message || 'Failed to delete rent record');
     }
   };
 
-  const handleDeleteRecurring = async (id: string, recName: string) => {
-    if (!window.confirm(`Delete recurring overhead "${recName}"?`)) return;
+  const handleDeleteRecurring = async (id: string, _recName: string) => {
     try {
       await apiClient.deleteRecurringExpense(id);
+      setRecurringExpenses((prev) => prev.filter((r) => r.id !== id));
       fetchData();
     } catch (err: any) {
       alert(err.response?.data?.detail || err.message || 'Failed to delete recurring expense');

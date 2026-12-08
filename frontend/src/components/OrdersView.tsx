@@ -75,9 +75,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ currentUser, refreshKey,
   };
 
   const handleDeleteOrder = async (orderId: string) => {
-    if (!window.confirm('Are you sure you want to delete this order? This action will be audited.')) return;
     try {
       await apiClient.deleteOrder(orderId);
+      setOrders((prev) => prev.filter((o) => o.id !== orderId && o.order_id !== orderId));
       setSelectedOrder(null);
       fetchOrders();
     } catch (err: any) {

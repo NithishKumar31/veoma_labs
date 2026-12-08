@@ -107,9 +107,9 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   };
 
   const handleDeleteExpense = async (id: string) => {
-    if (!window.confirm('Are you sure you want to archive this expense record?')) return;
     try {
       await apiClient.deleteExpense(id);
+      setExpenses((prev) => prev.filter((exp) => exp.id !== id));
       fetchExpenses();
     } catch (err: any) {
       alert(err.response?.data?.detail || 'Failed to archive expense');

@@ -117,11 +117,11 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     }
   };
 
-  const handleDeleteCustomer = async (e: React.MouseEvent, id: string, custName: string) => {
+  const handleDeleteCustomer = async (e: React.MouseEvent, id: string, _custName: string) => {
     e.stopPropagation();
-    if (!window.confirm(`Are you sure you want to permanently delete customer "${custName}"? This action cannot be undone.`)) return;
     try {
       await apiClient.deleteCustomer(id);
+      setCustomers((prev) => prev.filter((c) => c.id !== id));
       fetchCustomers();
       if (customerDetails && customerDetails.customer?.id === id) {
         setCustomerDetails(null);
