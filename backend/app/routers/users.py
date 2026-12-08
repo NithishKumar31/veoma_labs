@@ -1,5 +1,6 @@
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import User
@@ -21,15 +22,25 @@ def create_user(
     db: Session = Depends(get_db),
     admin: User = Depends(require_super_admin)
 ):
-    if db.query(User).filter(User.username == user_in.username).first():
-        raise HTTPException(status_code=400, detail="Username already registered")
-    if db.query(User).filter(User.email == user_in.email).first():
-        raise HTTPException(status_code=400, detail="Email already registered")
+    clean_username = user_in.username.strip()
+    clean_email = user_in.email.strip().lower()
+    if not clean_username:
+        raise HTTPException(status_code=400, detail="Username is required")
+    if db.query(User).filter(func.lower(User.username) == clean_username.lower()).first():
+        raise HTTPException(
+            status_code=400,
+            detail=f"Username '{clean_username}' is already registered. Please choose a different username."
+        )
+    if db.query(User).filter(func.lower(User.email) == clean_email).first():
+        raise HTTPException(
+            status_code=400,
+            detail=f"Email '{clean_email}' is already registered."
+        )
 
     new_user = User(
-        username=user_in.username,
-        email=user_in.email,
-        full_name=user_in.full_name,
+        username=clean_username,
+        email=clean_email,
+        full_name=user_in.full_name.strip(),
         role=user_in.role,
         permissions=user_in.permissions,
         password_hash=get_password_hash(user_in.password),

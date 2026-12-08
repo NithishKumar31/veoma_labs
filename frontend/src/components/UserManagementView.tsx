@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ShieldCheck, Plus, Check, X, Lock, Key, UserCheck, AlertCircle, Trash2 } from 'lucide-react';
+import { ShieldCheck, Plus, Check, X, Lock, Key, UserCheck, AlertCircle, Trash2, Eye, EyeOff, RefreshCw } from 'lucide-react';
 import { apiClient } from '../services/api';
 import { User } from '../types';
 import { formatDate } from '../utils/formatters';
@@ -9,6 +9,9 @@ export const UserManagementView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [editUser, setEditUser] = useState<User | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
 
   // Form State
   const [username, setUsername] = useState('');
@@ -41,13 +44,48 @@ export const UserManagementView: React.FC = () => {
     fetchUsers();
   }, []);
 
+  const openCreateModal = () => {
+    setUsername('');
+    setEmail('');
+    setFullName('');
+    setPassword('');
+    setRole('SUB_ADMIN');
+    setFormError(null);
+    setShowPassword(false);
+    setCreateModalOpen(true);
+  };
+
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+
+    const cleanUsername = username.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanFullName = fullName.trim();
+
+    if (!cleanUsername) {
+      setFormError('Please enter a unique username.');
+      return;
+    }
+    if (users.some((u) => u.username.toLowerCase() === cleanUsername.toLowerCase())) {
+      setFormError(`Username "${cleanUsername}" is already registered. Please choose a different username (e.g. "${cleanFullName ? cleanFullName.toLowerCase().replace(/\s+/g, '') : 'subadmin1'}").`);
+      return;
+    }
+    if (users.some((u) => u.email.toLowerCase() === cleanEmail)) {
+      setFormError(`Email "${cleanEmail}" is already registered.`);
+      return;
+    }
+    if (password.length < 6) {
+      setFormError('Password must be at least 6 characters.');
+      return;
+    }
+
+    setSubmitting(true);
     try {
       await apiClient.createUser({
-        username: username.trim(),
-        email: email.trim(),
-        full_name: fullName.trim(),
+        username: cleanUsername,
+        email: cleanEmail,
+        full_name: cleanFullName,
         role,
         password,
         permissions
@@ -59,7 +97,13 @@ export const UserManagementView: React.FC = () => {
       setPassword('');
       fetchUsers();
     } catch (err: any) {
-      alert(err.response?.data?.detail || 'Failed to create user');
+      const detail = err?.response?.data?.detail;
+      const msg = Array.isArray(detail)
+        ? detail.map((d: any) => d.msg).join(', ')
+        : detail || err?.message || 'Failed to create user';
+      setFormError(String(msg));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -107,13 +151,25 @@ export const UserManagementView: React.FC = () => {
           </p>
         </div>
 
-        <button
-          onClick={() => setCreateModalOpen(true)}
-          className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-xs"
-        >
-          <Plus size={15} />
-          <span>Add User Account</span>
-        </button>
+        <div className="flex items-center space-x-2">
+          <button
+            type="button"
+            onClick={fetchUsers}
+            disabled={loading}
+            title="Refresh Users"
+            className="p-2 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 border border-slate-200 transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={15} className={loading ? 'animate-spin text-blue-600' : ''} />
+          </button>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-xs cursor-pointer"
+          >
+            <Plus size={15} />
+            <span>Add User Account</span>
+          </button>
+        </div>
       </div>
 
       {/* Users Table */}
@@ -266,23 +322,42 @@ export const UserManagementView: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleCreateUser} className="p-5 space-y-3 text-xs">
+            <form onSubmit={handleCreateUser} autoComplete="off" className="p-5 space-y-3 text-xs">
+              {formError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg flex items-start space-x-2">
+                  <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Username *</label>
                 <input
                   type="text"
+                  name="new-user-handle"
+                  autoComplete="off"
                   required
-                  placeholder="e.g. subadmin3"
+                  placeholder="e.g. nithish or subadmin1"
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={(e) => {
+                    setUsername(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
                   className="w-full p-2 border border-slate-300 rounded-lg"
                 />
+                {username.trim() && users.some((u) => u.username.toLowerCase() === username.trim().toLowerCase()) && (
+                  <p className="text-[11px] text-rose-600 mt-1 font-medium">
+                    "{username.trim()}" is already taken — please choose a unique username.
+                  </p>
+                )}
               </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
                 <input
                   type="text"
+                  name="new-user-fullname"
+                  autoComplete="off"
                   required
                   placeholder="e.g. Vignesh R"
                   value={fullName}
@@ -295,6 +370,8 @@ export const UserManagementView: React.FC = () => {
                 <label className="block font-semibold text-slate-700 mb-1">Email Address *</label>
                 <input
                   type="email"
+                  name="new-user-email"
+                  autoComplete="off"
                   required
                   placeholder="e.g. vignesh@veomalabs.com"
                   value={email}
@@ -317,14 +394,27 @@ export const UserManagementView: React.FC = () => {
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Password *</label>
-                  <input
-                    type="password"
-                    required
-                    placeholder="Min 6 characters"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full p-2 border border-slate-300 rounded-lg"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      name="new-user-secret"
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      placeholder="Min 6 characters"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full p-2 pr-8 border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      title={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -388,9 +478,10 @@ export const UserManagementView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold shadow-sm"
+                  disabled={submitting}
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg font-semibold shadow-sm cursor-pointer"
                 >
-                  Save User Account
+                  {submitting ? 'Saving...' : 'Save User Account'}
                 </button>
               </div>
             </form>

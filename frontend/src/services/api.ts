@@ -314,7 +314,9 @@ export const apiClient = {
   listUsers: async (): Promise<User[]> => {
     return safeApiCall(
       async () => (await api.get('/api/users')).data,
-      () => {
+      async () => {
+        const list = await fetchCollectionOrLocal<User>('users', 'veoma_local_users');
+        if (list.length > 0) return list;
         const saved = localStorage.getItem('veoma_user');
         return saved ? [JSON.parse(saved)] : [];
       }
@@ -323,26 +325,83 @@ export const apiClient = {
 
   createUser: async (user: any): Promise<User> => {
     return safeApiCall(
-      async () => (await api.post('/api/users', user)).data,
-      () => ({
-        id: 'user-' + Date.now(),
-        ...user,
-        created_at: new Date().toISOString()
-      })
+      async () => {
+        const res = await api.post('/api/users', user);
+        try {
+          await setDoc(doc(db, 'users', String(res.data.id)), stripUndefined(res.data), { merge: true });
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const existing = await fetchCollectionOrLocal<User>('users', 'veoma_local_users');
+        const cleanUsername = String(user.username || '').trim();
+        const cleanEmail = String(user.email || '').trim().toLowerCase();
+        if (
+          cleanUsername.toLowerCase() === 'admin' ||
+          existing.some((u) => u.username.toLowerCase() === cleanUsername.toLowerCase())
+        ) {
+          throw new Error(`Username '${cleanUsername}' is already registered. Please choose a different username.`);
+        }
+        if (existing.some((u) => u.email.toLowerCase() === cleanEmail)) {
+          throw new Error(`Email '${cleanEmail}' is already registered.`);
+        }
+        const newUser: User = {
+          id: 'user-' + Date.now(),
+          username: cleanUsername,
+          email: cleanEmail,
+          full_name: String(user.full_name || '').trim(),
+          role: user.role || 'SUB_ADMIN',
+          permissions: user.permissions || {},
+          is_active: true
+        };
+        try {
+          await setDoc(doc(db, 'users', newUser.id), stripUndefined(newUser), { merge: true });
+        } catch {}
+        localStorage.setItem('veoma_local_users', JSON.stringify([newUser, ...existing]));
+        return newUser;
+      }
     );
   },
 
   updateUser: async (id: string, user: any): Promise<User> => {
     return safeApiCall(
-      async () => (await api.put(`/api/users/${id}`, user)).data,
-      () => ({ id, ...user })
+      async () => {
+        const res = await api.put(`/api/users/${id}`, user);
+        try {
+          await setDoc(doc(db, 'users', String(id)), stripUndefined(res.data), { merge: true });
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const existing = await fetchCollectionOrLocal<User>('users', 'veoma_local_users');
+        const updatedList = existing.map((u) => (u.id === id ? { ...u, ...user } : u));
+        const updatedUser = updatedList.find((u) => u.id === id) || { id, ...user };
+        try {
+          await setDoc(doc(db, 'users', String(id)), stripUndefined(updatedUser), { merge: true });
+        } catch {}
+        localStorage.setItem('veoma_local_users', JSON.stringify(updatedList));
+        return updatedUser;
+      }
     );
   },
 
   deleteUser: async (id: string): Promise<any> => {
     return safeApiCall(
-      async () => (await api.delete(`/api/users/${id}`)).data,
-      () => ({ success: true })
+      async () => {
+        const res = await api.delete(`/api/users/${id}`);
+        try {
+          await deleteDoc(doc(db, 'users', String(id)));
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        try {
+          await deleteDoc(doc(db, 'users', String(id)));
+        } catch {}
+        const existing = await fetchCollectionOrLocal<User>('users', 'veoma_local_users');
+        localStorage.setItem('veoma_local_users', JSON.stringify(existing.filter((u) => u.id !== id)));
+        return { success: true };
+      }
     );
   },
 
