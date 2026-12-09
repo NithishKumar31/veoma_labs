@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Order, Customer, User
-from ..auth import get_current_user, require_super_admin
+from ..auth import get_current_user, require_super_admin, check_permission
 from ..services.calculation import round_money
 
 router = APIRouter(prefix="/api/gst", tags=["GST Management"])
@@ -16,7 +16,7 @@ def get_gst_sales_register(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_gst"))
 ):
     query = db.query(Order).join(Customer).filter(Order.gst_applicable == True)
 

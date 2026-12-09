@@ -9,7 +9,7 @@ from ..models import (
     Order, OrderPayment, DailyExpense, Workshop, WorkshopExpense,
     WorkshopParticipant, RentRecord, SalaryRecord, Printer, OrderProductionItem, User
 )
-from ..auth import get_current_user, require_super_admin
+from ..auth import get_current_user, require_super_admin, check_permission
 from ..services.calculation import round_money
 from ..services.excel_export import generate_excel_report
 from ..services.pdf_export import generate_pdf_report
@@ -218,7 +218,7 @@ def get_profit_and_loss_report(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_profits"))
 ):
     dt_start, dt_end = parse_date_range(filter_type, start_date, end_date)
 

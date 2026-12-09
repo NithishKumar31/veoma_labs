@@ -19,45 +19,29 @@ def seed_data(db: Session):
     # 1. Seed Initial Admin User
     super_admin_pwd = os.getenv("SUPERADMIN_PASSWORD", "Veoma@Admin2026")
 
-    existing_users = {u.username.lower(): u for u in db.query(User).all()}
-    existing_emails = {u.email.lower(): u for u in db.query(User).all()}
+    existing_users = {u.username: u for u in db.query(User).all()}
 
-    super_admin_perms = {
-        "can_view_profits": True,
-        "can_view_salaries": True,
-        "can_view_gst": True,
-        "can_manage_users": True,
-        "can_delete_financials": True,
-        "can_manage_inventory": True,
-        "can_manage_workshops": True,
-        "can_backup_database": True
-    }
-
-    if "admin" not in existing_users and "admin@veomalabs.com" not in existing_emails:
+    if "admin" not in existing_users:
         admin = User(
             username="admin",
             email="admin@veomalabs.com",
             full_name="Veoma Super Admin",
             role="SUPER_ADMIN",
-            permissions=super_admin_perms,
+            permissions={
+                "can_view_profits": True,
+                "can_view_salaries": True,
+                "can_view_gst": True,
+                "can_manage_users": True,
+                "can_delete_financials": True,
+                "can_manage_inventory": True,
+                "can_manage_workshops": True,
+                "can_backup_database": True
+            },
             password_hash=get_password_hash(super_admin_pwd),
             is_active=True
         )
         db.add(admin)
-        print("-> Created Super Admin account: admin@veomalabs.com")
-
-    if "nithiskumar72009@gmail.com" not in existing_emails and "nithish" not in existing_users:
-        owner_admin = User(
-            username="nithish",
-            email="nithiskumar72009@gmail.com",
-            full_name="Nithish Kumar",
-            role="SUPER_ADMIN",
-            permissions=super_admin_perms,
-            password_hash=get_password_hash(super_admin_pwd),
-            is_active=True
-        )
-        db.add(owner_admin)
-        print("-> Created Owner Super Admin account: nithiskumar72009@gmail.com")
+        print("-> Created Super Admin account: admin")
 
     # 2. Seed Printers
     initial_printers = [

@@ -26,7 +26,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
       localStorage.setItem('veoma_user', JSON.stringify(res.user));
       onLoginSuccess(res.user, res.access_token);
     } catch (err: any) {
-      setError(err.response?.data?.detail || err.message || 'Invalid email address or password');
+      setError(err.response?.data?.detail || err.message || 'Incorrect email ID or password');
     } finally {
       setLoading(false);
     }
@@ -58,7 +58,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                 <span>Firebase Cloud Active</span>
               </div>
               <p className="text-[11px] text-emerald-700 leading-normal">
-                Online mode connected to Firebase Firestore (<span className="font-mono font-medium">veoma-labs</span>). Sign in with your registered Email ID and Password.
+                Online mode connected to Firebase Firestore (<span className="font-mono font-medium">veoma-labs</span>).
               </p>
             </div>
           )}
@@ -72,7 +72,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-              Email Address
+              Registered Email ID
             </label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
@@ -80,12 +80,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
               </div>
               <input
                 type="email"
-                name="email"
-                autoComplete="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="Enter your registered email ID"
+                placeholder="name@veomalabs.com"
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
               />
             </div>
@@ -111,12 +110,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
               </div>
               <input
                 type={showPassword ? 'text' : 'password'}
-                name="password"
-                autoComplete="current-password"
                 required
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your password"
+                placeholder="Enter password"
                 className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
               />
               <button
@@ -138,15 +136,15 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
             {loading ? 'Authenticating...' : 'Sign In to Dashboard'}
           </button>
 
-          <p className="text-[11px] text-center text-slate-500">
-            Only authorized accounts registered by the Super Admin can sign in.
+          <p className="text-[11px] text-center text-slate-400 pt-1">
+            Only registered users can sign in. Contact Super Admin for account access.
           </p>
         </form>
 
         <div className="bg-slate-50 px-8 py-3 text-center border-t border-slate-200">
           <p className="text-[10px] text-slate-500 flex items-center justify-center space-x-1">
             <Shield size={12} className="text-blue-600" />
-            <span>Veoma Labs Role-Based Enterprise Access Control</span>
+            <span>Veoma Labs Role-Based Enterprise Security</span>
           </p>
         </div>
       </div>

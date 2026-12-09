@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/finance", tags=["Salaries, Rent & Recurring Expe
 @router.get("/employees", response_model=List[EmployeeResponse])
 def list_employees(
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
     return db.query(Employee).order_by(Employee.created_at.desc()).all()
 
@@ -67,7 +67,7 @@ def list_salaries(
     month: Optional[str] = None, # Format: YYYY-MM
     employee_id: Optional[str] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
     query = db.query(SalaryRecord).join(Employee)
     if month:
@@ -145,7 +145,7 @@ def record_salary_entry(
 @router.get("/rent", response_model=List[RentRecordResponse])
 def list_rent_records(
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
     return db.query(RentRecord).order_by(RentRecord.rent_month.desc()).all()
 
@@ -192,7 +192,7 @@ def record_rent_payment(
 @router.get("/recurring", response_model=List[RecurringExpenseResponse])
 def list_recurring_expenses(
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
     return db.query(RecurringExpense).all()
 

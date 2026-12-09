@@ -14,19 +14,22 @@ router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
 @router.post("/login", response_model=Token)
 def login(login_req: LoginRequest, db: Session = Depends(get_db)):
-    identifier = (login_req.email or login_req.username or "").strip().lower()
-    if not identifier or "@" not in identifier:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Please sign in using your registered Email ID and password.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    email_input = (login_req.email or "").strip().lower()
+    username_input = (login_req.username or "").strip().lower()
 
-    user = db.query(User).filter(func.lower(User.email) == identifier).first()
+    user = None
+    if email_input:
+        user = db.query(User).filter(func.lower(User.email) == email_input).first()
+    elif username_input:
+        # Support email passed in username field for standard OAuth/clients
+        user = db.query(User).filter(
+            (func.lower(User.email) == username_input) | (func.lower(User.username) == username_input)
+        ).first()
+
     if not user or not verify_password(login_req.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email address or password",
+            detail="Incorrect email ID or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
     if not user.is_active:
@@ -37,7 +40,7 @@ def login(login_req: LoginRequest, db: Session = Depends(get_db)):
 
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.username, "email": user.email, "role": user.role, "id": user.id},
+        data={"sub": user.username, "role": user.role, "id": user.id},
         expires_delta=access_token_expires
     )
 
@@ -47,7 +50,7 @@ def login(login_req: LoginRequest, db: Session = Depends(get_db)):
         action="LOGIN",
         module="AUTH",
         record_id=user.id,
-        remarks=f"User {user.email} ({user.username}) logged in successfully"
+        remarks=f"User {user.username} logged in successfully"
     )
     db.commit()
 
@@ -60,8 +63,7 @@ def login(login_req: LoginRequest, db: Session = Depends(get_db)):
             "email": user.email,
             "full_name": user.full_name,
             "role": user.role,
-            "permissions": user.permissions or {},
-            "is_active": user.is_active
+            "permissions": user.permissions or {}
         }
     }
 
@@ -79,8 +81,6 @@ def change_password(
     new_password = data.get("new_password")
     if not old_password or not new_password:
         raise HTTPException(status_code=400, detail="Both old and new passwords are required")
-    if len(new_password) < 6:
-        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
 
     if not verify_password(old_password, current_user.password_hash):
         raise HTTPException(status_code=400, detail="Current password is incorrect")

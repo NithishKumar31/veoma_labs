@@ -367,7 +367,9 @@ export const UserManagementView: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Email Address *</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Email Address * <span className="text-[10px] font-normal text-blue-600">(Used for login)</span>
+                </label>
                 <input
                   type="email"
                   name="new-user-email"
