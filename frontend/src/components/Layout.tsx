@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   LayoutDashboard, ShoppingBag, Users, ReceiptText, GraduationCap,
   Boxes, Printer, FileText, Banknote, BarChart3, ShieldCheck,
-  History, Settings, LogOut, Menu, X, PlusCircle, AlertTriangle, RefreshCw
+  History, Settings, LogOut, Menu, X, PlusCircle, AlertTriangle, RefreshCw, KeyRound
 } from 'lucide-react';
 import { User } from '../types';
 import { apiClient } from '../services/api';
@@ -32,6 +32,37 @@ export const Layout: React.FC<LayoutProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [syncSuccess, setSyncSuccess] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [oldPwd, setOldPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [pwdSuccess, setPwdSuccess] = useState(false);
+  const [pwdSaving, setPwdSaving] = useState(false);
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdError(null);
+    setPwdSuccess(false);
+    if (newPwd.length < 6) {
+      setPwdError('New password must be at least 6 characters.');
+      return;
+    }
+    setPwdSaving(true);
+    try {
+      await apiClient.changePassword({ old_password: oldPwd, new_password: newPwd });
+      setPwdSuccess(true);
+      setOldPwd('');
+      setNewPwd('');
+      setTimeout(() => {
+        setPwdModalOpen(false);
+        setPwdSuccess(false);
+      }, 1200);
+    } catch (err: any) {
+      setPwdError(err.response?.data?.detail || err.message || 'Failed to update password');
+    } finally {
+      setPwdSaving(false);
+    }
+  };
 
   const handleRefresh = () => {
     setIsRefreshing(true);
@@ -134,6 +165,7 @@ export const Layout: React.FC<LayoutProps> = ({
           <div className="p-4 mx-3 my-3 bg-slate-800/80 rounded-xl border border-slate-700/60 flex items-center justify-between">
             <div className="overflow-hidden pr-2">
               <p className="text-xs font-semibold text-white truncate">{user.full_name}</p>
+              <p className="text-[10px] text-slate-400 truncate">{user.email}</p>
               <div className="flex items-center space-x-1.5 mt-0.5">
                 <span
                   className={`inline-block w-2 h-2 rounded-full ${
@@ -145,13 +177,28 @@ export const Layout: React.FC<LayoutProps> = ({
                 </span>
               </div>
             </div>
-            <button
-              onClick={onLogout}
-              title="Sign Out"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-700 transition"
-            >
-              <LogOut size={16} />
-            </button>
+            <div className="flex items-center space-x-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setPwdError(null);
+                  setPwdSuccess(false);
+                  setPwdModalOpen(true);
+                }}
+                title="Change My Password"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-700 transition cursor-pointer"
+              >
+                <KeyRound size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={onLogout}
+                title="Sign Out"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-700 transition cursor-pointer"
+              >
+                <LogOut size={16} />
+              </button>
+            </div>
           </div>
 
           {/* Quick Action Buttons */}
@@ -287,6 +334,71 @@ export const Layout: React.FC<LayoutProps> = ({
         {/* Dynamic Child Content */}
         <div className="p-4 md:p-6 flex-1">{children}</div>
       </main>
+
+      {/* Change Password Modal */}
+      {pwdModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-sm overflow-hidden">
+            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <h3 className="text-sm font-bold">Change Password ({user.email})</h3>
+              <button type="button" onClick={() => setPwdModalOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="p-5 space-y-3 text-xs">
+              {pwdError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg">
+                  {pwdError}
+                </div>
+              )}
+              {pwdSuccess && (
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-lg font-semibold">
+                  Password updated successfully!
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Current Password *</label>
+                <input
+                  type="password"
+                  required
+                  value={oldPwd}
+                  onChange={(e) => setOldPwd(e.target.value)}
+                  className="w-full p-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">New Password *</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  placeholder="Min 6 characters"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  className="w-full p-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="pt-2 flex justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setPwdModalOpen(false)}
+                  className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pwdSaving}
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg font-semibold cursor-pointer"
+                >
+                  {pwdSaving ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -246,24 +246,38 @@ const fetchCollectionOrLocal = async <T>(colName: string, localKey?: string): Pr
   return [];
 };
 
+const SUPER_ADMIN_PERMISSIONS = {
+  can_view_profits: true,
+  can_view_salaries: true,
+  can_view_gst: true,
+  can_manage_users: true,
+  can_delete_financials: true,
+  can_manage_inventory: true,
+  can_manage_workshops: true,
+  can_backup_database: true
+};
+
 const DEFAULT_ADMIN_USER: User = {
   id: 'admin-super-001',
   username: 'admin',
   email: 'admin@veomalabs.com',
   full_name: 'Veoma Super Admin',
   role: 'SUPER_ADMIN',
-  permissions: {
-    can_view_profits: true,
-    can_view_salaries: true,
-    can_view_gst: true,
-    can_manage_users: true,
-    can_delete_financials: true,
-    can_manage_inventory: true,
-    can_manage_workshops: true,
-    can_backup_database: true
-  },
+  permissions: SUPER_ADMIN_PERMISSIONS,
   is_active: true
 };
+
+const DEFAULT_OWNER_USER: User = {
+  id: 'owner-super-001',
+  username: 'nithish',
+  email: 'nithiskumar72009@gmail.com',
+  full_name: 'Nithish Kumar',
+  role: 'SUPER_ADMIN',
+  permissions: SUPER_ADMIN_PERMISSIONS,
+  is_active: true
+};
+
+const DEFAULT_SUPER_ADMINS: User[] = [DEFAULT_OWNER_USER, DEFAULT_ADMIN_USER];
 
 async function hashClientPassword(email: string, password: string): Promise<string> {
   const input = `${email.trim().toLowerCase()}:veoma-labs:${password}`;
@@ -317,13 +331,14 @@ export const apiClient = {
       async () => {
         const storedUsers = await fetchCollectionOrLocal<any>('users', 'veoma_local_users');
         const enteredHash = await hashClientPassword(cleanEmail, password);
-        const defaultAdminHash = await hashClientPassword('admin@veomalabs.com', 'Veoma@Admin2026');
+        const defaultUser = DEFAULT_SUPER_ADMINS.find((u) => u.email.toLowerCase() === cleanEmail);
+        const defaultHash = defaultUser ? await hashClientPassword(cleanEmail, 'Veoma@Admin2026') : null;
 
         // Look up user strictly by registered email address
         let matched = storedUsers.find((u) => String(u.email || '').trim().toLowerCase() === cleanEmail);
 
-        if (!matched && cleanEmail === 'admin@veomalabs.com') {
-          matched = { ...DEFAULT_ADMIN_USER, auth_hash: defaultAdminHash };
+        if (!matched && defaultUser && defaultHash) {
+          matched = { ...defaultUser, auth_hash: defaultHash };
         }
 
         if (!matched) {
@@ -333,9 +348,7 @@ export const apiClient = {
           throw new Error('User account is deactivated. Contact administrator.');
         }
 
-        const expectedHash =
-          matched.auth_hash ||
-          (cleanEmail === 'admin@veomalabs.com' ? defaultAdminHash : null);
+        const expectedHash = matched.auth_hash || defaultHash;
 
         if (!expectedHash || enteredHash !== expectedHash) {
           throw new Error('Invalid email address or password');
@@ -372,8 +385,9 @@ export const apiClient = {
           }
           return sanitizePublicUser(matched);
         }
-        if (savedEmail === 'admin@veomalabs.com') {
-          return DEFAULT_ADMIN_USER;
+        const defaultUser = DEFAULT_SUPER_ADMINS.find((u) => u.email.toLowerCase() === savedEmail);
+        if (defaultUser) {
+          return defaultUser;
         }
         throw new Error('User no longer authorized');
       }
@@ -402,8 +416,9 @@ export const apiClient = {
         const storedUsers = await fetchCollectionOrLocal<any>('users', 'veoma_local_users');
         const matched = storedUsers.find((u) => String(u.email || '').trim().toLowerCase() === cleanEmail);
         const oldHash = await hashClientPassword(cleanEmail, String(data.old_password || ''));
-        const defaultAdminHash = await hashClientPassword('admin@veomalabs.com', 'Veoma@Admin2026');
-        const currentHash = matched?.auth_hash || (cleanEmail === 'admin@veomalabs.com' ? defaultAdminHash : null);
+        const isDefault = DEFAULT_SUPER_ADMINS.some((u) => u.email.toLowerCase() === cleanEmail);
+        const defaultHash = isDefault ? await hashClientPassword(cleanEmail, 'Veoma@Admin2026') : null;
+        const currentHash = matched?.auth_hash || defaultHash;
         if (!currentHash || oldHash !== currentHash) {
           throw new Error('Current password is incorrect');
         }
@@ -432,8 +447,10 @@ export const apiClient = {
       async () => {
         const list = await fetchCollectionOrLocal<any>('users', 'veoma_local_users');
         const cleanList = list.map(sanitizePublicUser);
-        if (!cleanList.some((u) => String(u.email || '').trim().toLowerCase() === 'admin@veomalabs.com')) {
-          return [DEFAULT_ADMIN_USER, ...cleanList];
+        for (const defUser of DEFAULT_SUPER_ADMINS) {
+          if (!cleanList.some((u) => String(u.email || '').trim().toLowerCase() === defUser.email.toLowerCase())) {
+            cleanList.push(defUser);
+          }
         }
         return cleanList;
       }
