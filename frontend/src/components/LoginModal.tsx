@@ -18,10 +18,28 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setError('Please enter your registered Email ID.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError(
+        cleanEmail.toLowerCase() === 'admin'
+          ? 'Please enter the full email address "admin@veomalabs.com" instead of just "admin".'
+          : 'Please enter a valid Email ID including "@" (e.g. name@veomalabs.com).'
+      );
+      return;
+    }
+    if (!password) {
+      setError('Please enter your password.');
+      return;
+    }
+
     setLoading(true);
     setError(null);
     try {
-      const res = await apiClient.login({ email: email.trim(), password });
+      const res = await apiClient.login({ email: cleanEmail, password });
       localStorage.setItem('veoma_token', res.access_token);
       localStorage.setItem('veoma_user', JSON.stringify(res.user));
       onLoginSuccess(res.user, res.access_token);
@@ -50,7 +68,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
         </div>
 
         {/* Login Form */}
-        <form onSubmit={handleLogin} className="p-8 space-y-5">
+        <form onSubmit={handleLogin} noValidate autoComplete="off" className="p-8 space-y-5">
           {isGitHubPages && (
             <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs space-y-1 text-emerald-900">
               <div className="flex items-center space-x-1.5 font-bold">
@@ -80,14 +98,31 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
               </div>
               <input
                 type="email"
+                name="veoma_registered_email"
+                inputMode="email"
                 required
-                autoComplete="email"
+                autoComplete="off"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@veomalabs.com"
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="admin@veomalabs.com"
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
               />
             </div>
+            {email.trim().toLowerCase() === 'admin' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEmail('admin@veomalabs.com');
+                  setError(null);
+                }}
+                className="mt-1.5 text-[11px] font-semibold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer"
+              >
+                Use default Super Admin email: admin@veomalabs.com →
+              </button>
+            )}
           </div>
 
           <div>
