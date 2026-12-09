@@ -20,7 +20,10 @@ def generate_expense_code(db: Session) -> str:
     return f"EXP-{year}-{count + 1:04d}"
 
 @router.get("/categories")
-def list_categories(db: Session = Depends(get_db)):
+def list_categories(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
     return db.query(ExpenseCategory).filter(ExpenseCategory.is_active == True).all()
 
 @router.post("/categories")

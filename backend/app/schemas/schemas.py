@@ -10,7 +10,8 @@ class Token(BaseModel):
     user: Dict[str, Any]
 
 class LoginRequest(BaseModel):
-    username: str
+    email: Optional[str] = None
+    username: Optional[str] = None
     password: str
 
 class UserCreate(BaseModel):

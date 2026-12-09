@@ -246,40 +246,107 @@ const fetchCollectionOrLocal = async <T>(colName: string, localKey?: string): Pr
   return [];
 };
 
+const DEFAULT_ADMIN_USER: User = {
+  id: 'admin-super-001',
+  username: 'admin',
+  email: 'admin@veomalabs.com',
+  full_name: 'Veoma Super Admin',
+  role: 'SUPER_ADMIN',
+  permissions: {
+    can_view_profits: true,
+    can_view_salaries: true,
+    can_view_gst: true,
+    can_manage_users: true,
+    can_delete_financials: true,
+    can_manage_inventory: true,
+    can_manage_workshops: true,
+    can_backup_database: true
+  },
+  is_active: true
+};
+
+async function hashClientPassword(email: string, password: string): Promise<string> {
+  const input = `${email.trim().toLowerCase()}:veoma-labs:${password}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const data = new TextEncoder().encode(input);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  // Fallback deterministic digest when crypto.subtle is unavailable
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return 'fnv-' + (h >>> 0).toString(16);
+}
+
+function sanitizePublicUser(u: any): User {
+  const { auth_hash, password, password_hash, ...clean } = u || {};
+  return clean as User;
+}
+
 export const apiClient = {
   // Auth
-  login: async (credentials: { username: string; password: string }) => {
+  login: async (credentials: { email?: string; username?: string; password: string }) => {
+    const cleanEmail = String(credentials.email || credentials.username || '').trim().toLowerCase();
+    const password = String(credentials.password || '');
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      throw new Error('Please enter a valid registered email address.');
+    }
+    if (!password) {
+      throw new Error('Please enter your password.');
+    }
+
     return safeApiCall(
       async () => {
-        const res = await api.post('/api/auth/login', credentials);
+        const res = await api.post('/api/auth/login', { email: cleanEmail, password });
+        // Ensure Firestore user auth record stays synced for GitHub Pages login too
+        try {
+          const authHash = await hashClientPassword(cleanEmail, password);
+          await setDoc(
+            doc(db, 'users', String(res.data.user.id)),
+            stripUndefined({ ...res.data.user, is_active: true, auth_hash: authHash }),
+            { merge: true }
+          );
+        } catch {}
         return res.data;
       },
-      () => {
-        if (credentials.username.trim().toLowerCase() === 'admin' && credentials.password === 'Veoma@Admin2026') {
-          return {
-            access_token: 'veoma-client-token-' + Date.now(),
-            token_type: 'bearer',
-            user: {
-              id: 'admin-super-001',
-              username: 'admin',
-              email: 'admin@veomalabs.com',
-              full_name: 'Veoma Super Admin',
-              role: 'SUPER_ADMIN' as const,
-              permissions: {
-                can_view_profits: true,
-                can_view_salaries: true,
-                can_view_gst: true,
-                can_manage_users: true,
-                can_delete_financials: true,
-                can_manage_inventory: true,
-                can_manage_workshops: true,
-                can_backup_database: true
-              },
-              is_active: true
-            }
-          };
+      async () => {
+        const storedUsers = await fetchCollectionOrLocal<any>('users', 'veoma_local_users');
+        const enteredHash = await hashClientPassword(cleanEmail, password);
+        const defaultAdminHash = await hashClientPassword('admin@veomalabs.com', 'Veoma@Admin2026');
+
+        // Look up user strictly by registered email address
+        let matched = storedUsers.find((u) => String(u.email || '').trim().toLowerCase() === cleanEmail);
+
+        if (!matched && cleanEmail === 'admin@veomalabs.com') {
+          matched = { ...DEFAULT_ADMIN_USER, auth_hash: defaultAdminHash };
         }
-        throw new Error('Invalid username or password');
+
+        if (!matched) {
+          throw new Error('Invalid email address or password');
+        }
+        if (matched.is_active === false) {
+          throw new Error('User account is deactivated. Contact administrator.');
+        }
+
+        const expectedHash =
+          matched.auth_hash ||
+          (cleanEmail === 'admin@veomalabs.com' ? defaultAdminHash : null);
+
+        if (!expectedHash || enteredHash !== expectedHash) {
+          throw new Error('Invalid email address or password');
+        }
+
+        const publicUser = sanitizePublicUser(matched);
+        return {
+          access_token: 'veoma-client-token-' + Date.now(),
+          token_type: 'bearer',
+          user: publicUser
+        };
       }
     );
   },
@@ -287,26 +354,74 @@ export const apiClient = {
   getCurrentUser: async (): Promise<User> => {
     return safeApiCall(
       async () => (await api.get('/api/auth/me')).data,
-      () => {
-        const saved = localStorage.getItem('veoma_user');
-        if (saved) return JSON.parse(saved);
-        return {
-          id: 'admin-super-001',
-          username: 'admin',
-          email: 'admin@veomalabs.com',
-          full_name: 'Veoma Super Admin',
-          role: 'SUPER_ADMIN',
-          permissions: {},
-          is_active: true
-        };
+      async () => {
+        const savedRaw = localStorage.getItem('veoma_user');
+        if (!savedRaw) throw new Error('Not authenticated');
+        const saved = JSON.parse(savedRaw) as User;
+        const savedEmail = String(saved.email || '').trim().toLowerCase();
+        if (!savedEmail || !savedEmail.includes('@')) {
+          throw new Error('Invalid session');
+        }
+        const storedUsers = await fetchCollectionOrLocal<any>('users', 'veoma_local_users');
+        const matched = storedUsers.find(
+          (u) => u.id === saved.id || String(u.email || '').trim().toLowerCase() === savedEmail
+        );
+        if (matched) {
+          if (matched.is_active === false) {
+            throw new Error('Account deactivated');
+          }
+          return sanitizePublicUser(matched);
+        }
+        if (savedEmail === 'admin@veomalabs.com') {
+          return DEFAULT_ADMIN_USER;
+        }
+        throw new Error('User no longer authorized');
       }
     );
   },
 
   changePassword: async (data: any) => {
     return safeApiCall(
-      async () => (await api.post('/api/auth/change-password', data)).data,
-      () => ({ success: true, message: 'Password updated successfully' })
+      async () => {
+        const res = await api.post('/api/auth/change-password', data);
+        try {
+          const savedRaw = localStorage.getItem('veoma_user');
+          if (savedRaw && data.new_password) {
+            const saved = JSON.parse(savedRaw);
+            const authHash = await hashClientPassword(saved.email, data.new_password);
+            await setDoc(doc(db, 'users', String(saved.id)), { auth_hash: authHash }, { merge: true });
+          }
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const savedRaw = localStorage.getItem('veoma_user');
+        if (!savedRaw) throw new Error('Not authenticated');
+        const saved = JSON.parse(savedRaw);
+        const cleanEmail = String(saved.email || '').trim().toLowerCase();
+        const storedUsers = await fetchCollectionOrLocal<any>('users', 'veoma_local_users');
+        const matched = storedUsers.find((u) => String(u.email || '').trim().toLowerCase() === cleanEmail);
+        const oldHash = await hashClientPassword(cleanEmail, String(data.old_password || ''));
+        const defaultAdminHash = await hashClientPassword('admin@veomalabs.com', 'Veoma@Admin2026');
+        const currentHash = matched?.auth_hash || (cleanEmail === 'admin@veomalabs.com' ? defaultAdminHash : null);
+        if (!currentHash || oldHash !== currentHash) {
+          throw new Error('Current password is incorrect');
+        }
+        if (!data.new_password || String(data.new_password).length < 6) {
+          throw new Error('New password must be at least 6 characters');
+        }
+        const newHash = await hashClientPassword(cleanEmail, String(data.new_password));
+        const targetId = matched?.id || saved.id;
+        const updatedRecord = { ...(matched || saved), auth_hash: newHash };
+        try {
+          await setDoc(doc(db, 'users', String(targetId)), stripUndefined(updatedRecord), { merge: true });
+        } catch {}
+        const updatedList = matched
+          ? storedUsers.map((u) => (String(u.email || '').trim().toLowerCase() === cleanEmail ? updatedRecord : u))
+          : [updatedRecord, ...storedUsers];
+        localStorage.setItem('veoma_local_users', JSON.stringify(updatedList));
+        return { success: true, message: 'Password updated successfully' };
+      }
     );
   },
 
@@ -315,50 +430,61 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.get('/api/users')).data,
       async () => {
-        const list = await fetchCollectionOrLocal<User>('users', 'veoma_local_users');
-        if (list.length > 0) return list;
-        const saved = localStorage.getItem('veoma_user');
-        return saved ? [JSON.parse(saved)] : [];
+        const list = await fetchCollectionOrLocal<any>('users', 'veoma_local_users');
+        const cleanList = list.map(sanitizePublicUser);
+        if (!cleanList.some((u) => String(u.email || '').trim().toLowerCase() === 'admin@veomalabs.com')) {
+          return [DEFAULT_ADMIN_USER, ...cleanList];
+        }
+        return cleanList;
       }
     );
   },
 
   createUser: async (user: any): Promise<User> => {
+    const cleanEmail = String(user.email || '').trim().toLowerCase();
+    const authHash = user.password ? await hashClientPassword(cleanEmail, String(user.password)) : undefined;
     return safeApiCall(
       async () => {
         const res = await api.post('/api/users', user);
         try {
-          await setDoc(doc(db, 'users', String(res.data.id)), stripUndefined(res.data), { merge: true });
+          await setDoc(
+            doc(db, 'users', String(res.data.id)),
+            stripUndefined({ ...res.data, auth_hash: authHash }),
+            { merge: true }
+          );
         } catch {}
         return res.data;
       },
       async () => {
-        const existing = await fetchCollectionOrLocal<User>('users', 'veoma_local_users');
+        const existing = await fetchCollectionOrLocal<any>('users', 'veoma_local_users');
         const cleanUsername = String(user.username || '').trim();
-        const cleanEmail = String(user.email || '').trim().toLowerCase();
         if (
           cleanUsername.toLowerCase() === 'admin' ||
-          existing.some((u) => u.username.toLowerCase() === cleanUsername.toLowerCase())
+          existing.some((u) => String(u.username || '').toLowerCase() === cleanUsername.toLowerCase())
         ) {
           throw new Error(`Username '${cleanUsername}' is already registered. Please choose a different username.`);
         }
-        if (existing.some((u) => u.email.toLowerCase() === cleanEmail)) {
+        if (
+          cleanEmail === 'admin@veomalabs.com' ||
+          existing.some((u) => String(u.email || '').toLowerCase() === cleanEmail)
+        ) {
           throw new Error(`Email '${cleanEmail}' is already registered.`);
         }
-        const newUser: User = {
+        const newUserRecord: any = {
           id: 'user-' + Date.now(),
           username: cleanUsername,
           email: cleanEmail,
           full_name: String(user.full_name || '').trim(),
           role: user.role || 'SUB_ADMIN',
           permissions: user.permissions || {},
-          is_active: true
+          is_active: true,
+          auth_hash: authHash
         };
         try {
-          await setDoc(doc(db, 'users', newUser.id), stripUndefined(newUser), { merge: true });
+          await setDoc(doc(db, 'users', newUserRecord.id), stripUndefined(newUserRecord), { merge: true });
         } catch {}
-        localStorage.setItem('veoma_local_users', JSON.stringify([newUser, ...existing]));
-        return newUser;
+        localStorage.setItem('veoma_local_users', JSON.stringify([newUserRecord, ...existing]));
+        return sanitizePublicUser(newUserRecord);
       }
     );
   },
@@ -368,19 +494,32 @@ export const apiClient = {
       async () => {
         const res = await api.put(`/api/users/${id}`, user);
         try {
-          await setDoc(doc(db, 'users', String(id)), stripUndefined(res.data), { merge: true });
+          const patch: any = { ...res.data };
+          if (user.password && res.data.email) {
+            patch.auth_hash = await hashClientPassword(res.data.email, String(user.password));
+          }
+          await setDoc(doc(db, 'users', String(id)), stripUndefined(patch), { merge: true });
         } catch {}
         return res.data;
       },
       async () => {
-        const existing = await fetchCollectionOrLocal<User>('users', 'veoma_local_users');
-        const updatedList = existing.map((u) => (u.id === id ? { ...u, ...user } : u));
-        const updatedUser = updatedList.find((u) => u.id === id) || { id, ...user };
+        const existing = await fetchCollectionOrLocal<any>('users', 'veoma_local_users');
+        const target = existing.find((u) => u.id === id);
+        const targetEmail = String(user.email || target?.email || '').trim().toLowerCase();
+        const extraHash =
+          user.password && targetEmail
+            ? { auth_hash: await hashClientPassword(targetEmail, String(user.password)) }
+            : {};
+        const { password: _pwd, ...userFields } = user || {};
+        const updatedRecord = { ...(target || { id }), ...userFields, ...extraHash };
+        const updatedList = target
+          ? existing.map((u) => (u.id === id ? updatedRecord : u))
+          : [updatedRecord, ...existing];
         try {
-          await setDoc(doc(db, 'users', String(id)), stripUndefined(updatedUser), { merge: true });
+          await setDoc(doc(db, 'users', String(id)), stripUndefined(updatedRecord), { merge: true });
         } catch {}
         localStorage.setItem('veoma_local_users', JSON.stringify(updatedList));
-        return updatedUser;
+        return sanitizePublicUser(updatedRecord);
       }
     );
   },

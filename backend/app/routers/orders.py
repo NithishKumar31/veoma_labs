@@ -34,7 +34,11 @@ def generate_payment_code(db: Session, order_id_str: str) -> str:
     return f"PAY-{order_id_str}-{count + 1:02d}"
 
 @router.post("/suggest-price", response_model=PriceSuggestionResponse)
-def get_price_suggestion(req: PriceSuggestionRequest, db: Session = Depends(get_db)):
+def get_price_suggestion(
+    req: PriceSuggestionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
     # Calculate production costs for items
     calculated_items = []
     base_prod_total = Decimal("0.00")

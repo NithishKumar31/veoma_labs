@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, User as UserIcon, Shield, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { Lock, Mail, Shield, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { apiClient } from '../services/api';
 import { User } from '../types';
 
@@ -10,8 +10,8 @@ interface LoginModalProps {
 export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
   const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
 
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('Veoma@Admin2026');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,21 +21,15 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiClient.login({ username, password });
+      const res = await apiClient.login({ email: email.trim(), password });
       localStorage.setItem('veoma_token', res.access_token);
       localStorage.setItem('veoma_user', JSON.stringify(res.user));
       onLoginSuccess(res.user, res.access_token);
     } catch (err: any) {
-      setError(err.response?.data?.detail || err.message || 'Invalid username or password');
+      setError(err.response?.data?.detail || err.message || 'Invalid email address or password');
     } finally {
       setLoading(false);
     }
-  };
-
-  const setPresetUser = (u: string, p: string) => {
-    setUsername(u);
-    setPassword(p);
-    setError(null);
   };
 
   return (
@@ -64,7 +58,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                 <span>Firebase Cloud Active</span>
               </div>
               <p className="text-[11px] text-emerald-700 leading-normal">
-                Online mode connected to Firebase Firestore (<span className="font-mono font-medium">veoma-labs</span>). Real-time orders, customers, and expenses.
+                Online mode connected to Firebase Firestore (<span className="font-mono font-medium">veoma-labs</span>). Sign in with your registered Email ID and Password.
               </p>
             </div>
           )}
@@ -78,18 +72,20 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-              Username
+              Email Address
             </label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                <UserIcon size={16} />
+                <Mail size={16} />
               </div>
               <input
-                type="text"
+                type="email"
+                name="email"
+                autoComplete="email"
                 required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="Enter username"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Enter your registered email ID"
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
               />
             </div>
@@ -115,10 +111,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
               </div>
               <input
                 type={showPassword ? 'text' : 'password'}
+                name="password"
+                autoComplete="current-password"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password"
+                placeholder="Enter your password"
                 className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
               />
               <button
@@ -140,43 +138,15 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
             {loading ? 'Authenticating...' : 'Sign In to Dashboard'}
           </button>
 
-          {/* Quick Preset Button for Super Admin Only */}
-          <div className="pt-4 border-t border-slate-200">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                Super Admin Account
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setPresetUser('admin', 'Veoma@Admin2026');
-                  setShowPassword(true);
-                }}
-                className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 hover:underline transition cursor-pointer"
-              >
-                Auto-fill & View
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPresetUser('admin', 'Veoma@Admin2026')}
-              className="w-full py-2 px-3 bg-slate-100 hover:bg-blue-50 hover:border-blue-300 text-slate-800 hover:text-blue-700 rounded-lg text-xs font-medium border border-slate-200 flex items-center justify-between transition cursor-pointer"
-            >
-              <span className="flex items-center space-x-2">
-                <Shield size={14} className="text-blue-600" />
-                <span className="font-semibold">Super Admin</span>
-              </span>
-              <span className="font-mono text-[11px] text-slate-600 bg-white px-2 py-0.5 rounded border border-slate-200">
-                admin / Veoma@Admin2026
-              </span>
-            </button>
-          </div>
+          <p className="text-[11px] text-center text-slate-500">
+            Only authorized accounts registered by the Super Admin can sign in.
+          </p>
         </form>
 
         <div className="bg-slate-50 px-8 py-3 text-center border-t border-slate-200">
           <p className="text-[10px] text-slate-500 flex items-center justify-center space-x-1">
             <Shield size={12} className="text-blue-600" />
-            <span>Veoma Labs Role-Based Enterprise Security</span>
+            <span>Veoma Labs Role-Based Enterprise Access Control</span>
           </p>
         </div>
       </div>
