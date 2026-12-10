@@ -143,34 +143,71 @@ function calculateOrderCostsFallback(data: any) {
   };
 }
 
+const DEFAULT_ADMIN_EMAIL = 'admin@veomalabs.com';
+
+const getActiveOwnerEmail = (): string => {
+  try {
+    const raw = localStorage.getItem('veoma_user');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const email = String(parsed?.email || '').trim().toLowerCase();
+      if (email) return email;
+    }
+  } catch {}
+  return '';
+};
+
+const scopedStorageKey = (baseKey: string): string => {
+  const owner = getActiveOwnerEmail();
+  if (!owner || owner === DEFAULT_ADMIN_EMAIL) return baseKey;
+  return `${baseKey}__${owner}`;
+};
+
+const belongsToActiveOwner = (record: any): boolean => {
+  const owner = getActiveOwnerEmail();
+  if (!owner) return false;
+  const recOwner = String(record?.owner_email || '').trim().toLowerCase();
+  if (owner === DEFAULT_ADMIN_EMAIL) {
+    return !recOwner || recOwner === DEFAULT_ADMIN_EMAIL;
+  }
+  return recOwner === owner;
+};
+
 async function getFallbackOrderById(id: string): Promise<Order | null> {
   try {
     const snap = await getDoc(doc(db, 'orders', id));
-    if (snap.exists()) return { id: snap.id, ...snap.data() } as Order;
+    if (snap.exists()) {
+      const ord = { id: snap.id, ...snap.data() } as Order;
+      if (belongsToActiveOwner(ord)) return ord;
+    }
   } catch {}
-  const raw = localStorage.getItem('veoma_local_orders');
+  const raw = localStorage.getItem(scopedStorageKey('veoma_local_orders'));
   const list: Order[] = raw ? JSON.parse(raw) : [];
-  return list.find((o) => o.id === id || o.order_id === id) || null;
+  const found = list.find((o) => o.id === id || o.order_id === id) || null;
+  return found && belongsToActiveOwner(found) ? found : null;
 }
 
 async function persistFallbackOrder(order: Order): Promise<void> {
+  const ownerEmail = (order as any).owner_email || getActiveOwnerEmail();
+  const payload = stripUndefined({ ...order, owner_email: ownerEmail });
   let synced = false;
   try {
-    await setDoc(doc(db, 'orders', order.id), stripUndefined(order), { merge: true });
+    await setDoc(doc(db, 'orders', order.id), payload, { merge: true });
     synced = true;
   } catch (e) {
     console.warn('Firestore order write error:', e);
   }
-  const raw = localStorage.getItem('veoma_local_orders');
+  const key = scopedStorageKey('veoma_local_orders');
+  const raw = localStorage.getItem(key);
   const list: any[] = raw ? JSON.parse(raw) : [];
-  const stored = synced ? stripUndefined(order) : { ...stripUndefined(order), _local_only: true };
+  const stored = synced ? payload : { ...payload, _local_only: true };
   const idx = list.findIndex((o) => o.id === order.id || o.order_id === order.order_id);
   if (idx !== -1) {
     list[idx] = stored;
   } else {
     list.unshift(stored);
   }
-  localStorage.setItem('veoma_local_orders', JSON.stringify(list));
+  localStorage.setItem(key, JSON.stringify(list));
 }
 
 const computeDateRange = (filterType?: string, startDate?: string, endDate?: string) => {
@@ -234,19 +271,28 @@ const fetchCollectionOrLocal = async <T>(colName: string, localKey?: string): Pr
   try {
     const snap = await getDocs(collection(db, colName));
     if (!snap.empty) {
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() } as T));
+      const scopedDocs = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() } as T))
+        .filter((item) => belongsToActiveOwner(item));
+      if (localKey) {
+        try {
+          localStorage.setItem(scopedStorageKey(localKey), JSON.stringify(scopedDocs));
+        } catch {}
+      }
+      return scopedDocs;
     }
   } catch {}
   if (localKey) {
     try {
-      const raw = localStorage.getItem(localKey);
-      if (raw) return JSON.parse(raw);
+      const raw = localStorage.getItem(scopedStorageKey(localKey));
+      if (raw) {
+        const list: T[] = JSON.parse(raw);
+        return list.filter((item) => belongsToActiveOwner(item));
+      }
     } catch {}
   }
   return [];
 };
-
-const DEFAULT_ADMIN_EMAIL = 'admin@veomalabs.com';
 
 const DEFAULT_ADMIN_USER: User = {
   id: 'admin-super-001',
@@ -565,24 +611,12 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.get('/api/customers', { params: { search } })).data,
       async () => {
-        try {
-          const snap = await getDocs(collection(db, 'customers'));
-          const list: Customer[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Customer));
-          localStorage.setItem('veoma_local_customers', JSON.stringify(list));
-          if (search) {
-            const s = search.toLowerCase();
-            return list.filter((c) => c.name.toLowerCase().includes(s) || c.phone.includes(s));
-          }
-          return list;
-        } catch {
-          const raw = localStorage.getItem('veoma_local_customers');
-          let list: Customer[] = raw ? JSON.parse(raw) : [];
-          if (search) {
-            const s = search.toLowerCase();
-            list = list.filter((c) => c.name.toLowerCase().includes(s) || c.phone.includes(s));
-          }
-          return list;
+        const list = await fetchCollectionOrLocal<Customer>('customers', 'veoma_local_customers');
+        if (search) {
+          const s = search.toLowerCase();
+          return list.filter((c) => c.name.toLowerCase().includes(s) || c.phone.includes(s));
         }
+        return list;
       }
     );
   },
@@ -592,14 +626,15 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/customers', customer);
         try {
-          await setDoc(doc(db, 'customers', String(res.data.id)), res.data, { merge: true });
+          await setDoc(doc(db, 'customers', String(res.data.id)), stripUndefined({ ...res.data, owner_email: res.data?.owner_email || getActiveOwnerEmail() }), { merge: true });
         } catch (e) {
           console.warn('Firestore customer sync:', e);
         }
         return res.data;
       },
       async () => {
-        const newCust: Customer = {
+        const ownerEmail = getActiveOwnerEmail();
+        const newCust: any = {
           id: 'cust-' + Date.now(),
           customer_code: 'CUST-' + Math.floor(1000 + Math.random() * 9000),
           name: customer.name,
@@ -609,6 +644,7 @@ export const apiClient = {
           gstin: customer.gstin,
           customer_type: customer.customer_type || (customer.gstin ? 'BUSINESS' : 'INDIVIDUAL'),
           notes: customer.notes,
+          owner_email: ownerEmail,
           created_at: new Date().toISOString()
         };
         try {
@@ -616,11 +652,12 @@ export const apiClient = {
         } catch (e) {
           console.warn('Firestore customer write error:', e);
         }
-        const raw = localStorage.getItem('veoma_local_customers');
+        const key = scopedStorageKey('veoma_local_customers');
+        const raw = localStorage.getItem(key);
         const list: Customer[] = raw ? JSON.parse(raw) : [];
         list.push(newCust);
-        localStorage.setItem('veoma_local_customers', JSON.stringify(list));
-        return newCust;
+        localStorage.setItem(key, JSON.stringify(list));
+        return newCust as Customer;
       }
     );
   },
@@ -631,11 +668,15 @@ export const apiClient = {
       async () => {
         try {
           const snap = await getDoc(doc(db, 'customers', id));
-          if (snap.exists()) return { id: snap.id, ...snap.data() };
+          if (snap.exists()) {
+            const cust = { id: snap.id, ...snap.data() };
+            if (belongsToActiveOwner(cust)) return cust;
+          }
         } catch {}
-        const raw = localStorage.getItem('veoma_local_customers');
+        const raw = localStorage.getItem(scopedStorageKey('veoma_local_customers'));
         const list: Customer[] = raw ? JSON.parse(raw) : [];
-        return list.find((c) => c.id === id) || null;
+        const found = list.find((c) => c.id === id) || null;
+        return found && belongsToActiveOwner(found) ? found : null;
       }
     );
   },
@@ -644,18 +685,21 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.put(`/api/customers/${id}`, customer)).data,
       async () => {
-        try {
-          await setDoc(doc(db, 'customers', id), customer, { merge: true });
-        } catch {}
-        const raw = localStorage.getItem('veoma_local_customers');
+        const ownerEmail = getActiveOwnerEmail();
+        const key = scopedStorageKey('veoma_local_customers');
+        const raw = localStorage.getItem(key);
         const list: Customer[] = raw ? JSON.parse(raw) : [];
         const idx = list.findIndex((c) => c.id === id);
+        const payload = { ...customer, owner_email: ownerEmail };
+        try {
+          await setDoc(doc(db, 'customers', id), stripUndefined(payload), { merge: true });
+        } catch {}
         if (idx !== -1) {
-          list[idx] = { ...list[idx], ...customer };
-          localStorage.setItem('veoma_local_customers', JSON.stringify(list));
+          list[idx] = { ...list[idx], ...payload };
+          localStorage.setItem(key, JSON.stringify(list));
           return list[idx];
         }
-        return customer;
+        return payload;
       }
     );
   },
@@ -671,12 +715,16 @@ export const apiClient = {
       },
       async () => {
         try {
-          await deleteDoc(doc(db, 'customers', String(id)));
+          const snap = await getDoc(doc(db, 'customers', String(id)));
+          if (snap.exists() && belongsToActiveOwner(snap.data())) {
+            await deleteDoc(doc(db, 'customers', String(id)));
+          }
         } catch {}
-        const raw = localStorage.getItem('veoma_local_customers');
+        const key = scopedStorageKey('veoma_local_customers');
+        const raw = localStorage.getItem(key);
         const list: Customer[] = raw ? JSON.parse(raw) : [];
         const filtered = list.filter((c) => c.id !== id);
-        localStorage.setItem('veoma_local_customers', JSON.stringify(filtered));
+        localStorage.setItem(key, JSON.stringify(filtered));
         return { success: true };
       }
     );
@@ -688,25 +736,28 @@ export const apiClient = {
       async () => (await api.get('/api/orders', { params: filters })).data,
       async () => {
         let list: Order[] = [];
-        const rawLocal = localStorage.getItem('veoma_local_orders');
+        const key = scopedStorageKey('veoma_local_orders');
+        const rawLocal = localStorage.getItem(key);
         const localList: any[] = rawLocal ? JSON.parse(rawLocal) : [];
-        const unsyncedLocal = localList.filter((o) => o._local_only);
+        const unsyncedLocal = localList.filter((o) => o._local_only && belongsToActiveOwner(o));
 
         try {
           const snap = await getDocs(collection(db, 'orders'));
-          list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Order));
+          list = snap.docs
+            .map((d) => ({ id: d.id, ...d.data() } as Order))
+            .filter((o) => belongsToActiveOwner(o));
           // Retry syncing any locally-created orders that failed earlier and keep them visible
           for (const pending of unsyncedLocal) {
             if (!list.some((o) => o.id === pending.id)) {
               const { _local_only, ...cleanOrder } = pending;
               list.push(cleanOrder as Order);
-              setDoc(doc(db, 'orders', cleanOrder.id), stripUndefined(cleanOrder), { merge: true }).catch(() => {});
+              setDoc(doc(db, 'orders', cleanOrder.id), stripUndefined({ ...cleanOrder, owner_email: cleanOrder.owner_email || getActiveOwnerEmail() }), { merge: true }).catch(() => {});
             }
           }
           list.sort((a, b) => new Date(b.order_date).getTime() - new Date(a.order_date).getTime());
-          localStorage.setItem('veoma_local_orders', JSON.stringify(list));
+          localStorage.setItem(key, JSON.stringify(list));
         } catch {
-          list = localList;
+          list = localList.filter((o) => belongsToActiveOwner(o));
         }
 
         if (filters) {
@@ -785,17 +836,19 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/orders', order);
         try {
-          await setDoc(doc(db, 'orders', String(res.data.id)), stripUndefined(res.data), { merge: true });
+          await setDoc(doc(db, 'orders', String(res.data.id)), stripUndefined({ ...res.data, owner_email: res.data?.owner_email || getActiveOwnerEmail() }), { merge: true });
         } catch (e) {
           console.warn('Firestore order sync:', e);
         }
         return res.data;
       },
       async () => {
+        const ownerEmail = getActiveOwnerEmail();
+        const custKey = scopedStorageKey('veoma_local_customers');
         // Resolve existing customer or create a new customer record
         let resolvedCustomer: Customer | null = null;
-        const rawCusts = localStorage.getItem('veoma_local_customers');
-        const localCusts: Customer[] = rawCusts ? JSON.parse(rawCusts) : [];
+        const rawCusts = localStorage.getItem(custKey);
+        const localCusts: Customer[] = (rawCusts ? JSON.parse(rawCusts) : []).filter((c: any) => belongsToActiveOwner(c));
 
         if (order.customer_id) {
           resolvedCustomer = localCusts.find((c) => c.id === order.customer_id) || null;
@@ -803,7 +856,10 @@ export const apiClient = {
             try {
               const custSnap = await getDoc(doc(db, 'customers', String(order.customer_id)));
               if (custSnap.exists()) {
-                resolvedCustomer = { id: custSnap.id, ...custSnap.data() } as Customer;
+                const candidate = { id: custSnap.id, ...custSnap.data() } as Customer;
+                if (belongsToActiveOwner(candidate)) {
+                  resolvedCustomer = candidate;
+                }
               }
             } catch {}
           }
@@ -812,7 +868,7 @@ export const apiClient = {
           resolvedCustomer = localCusts.find((c) => c.phone === cleanPhone) || null;
           if (!resolvedCustomer) {
             const cleanGstin = order.customer_gstin ? String(order.customer_gstin).trim().toUpperCase() : undefined;
-            resolvedCustomer = {
+            const inlineCust: any = {
               id: 'cust-' + Date.now(),
               customer_code: 'CUST-' + Math.floor(1000 + Math.random() * 9000),
               name: String(order.customer_name).trim(),
@@ -821,15 +877,17 @@ export const apiClient = {
               address: order.customer_address || undefined,
               gstin: cleanGstin,
               customer_type: cleanGstin ? 'BUSINESS' : 'INDIVIDUAL',
+              owner_email: ownerEmail,
               created_at: new Date().toISOString()
             };
+            resolvedCustomer = inlineCust as Customer;
             try {
-              await setDoc(doc(db, 'customers', resolvedCustomer.id), stripUndefined(resolvedCustomer));
+              await setDoc(doc(db, 'customers', inlineCust.id), stripUndefined(inlineCust));
             } catch (e) {
               console.warn('Firestore inline customer write error:', e);
             }
             localCusts.push(resolvedCustomer);
-            localStorage.setItem('veoma_local_customers', JSON.stringify(localCusts));
+            localStorage.setItem(custKey, JSON.stringify(localCusts));
           }
         }
 
@@ -888,9 +946,10 @@ export const apiClient = {
               ? 'PARTIALLY_PAID'
               : 'UNPAID';
 
-        const newOrd: Order = {
+        const newOrd: any = {
           id: ordId,
           order_id: orderCode,
+          owner_email: ownerEmail,
           customer_id: resolvedCustomer?.id || order.customer_id || 'cust-walkin',
           customer_name: resolvedCustomer?.name || order.customer_name || 'Walk-in Customer',
           customer_phone: resolvedCustomer?.phone || order.customer_phone || '',
@@ -942,7 +1001,7 @@ export const apiClient = {
       async () => {
         const res = await api.patch(`/api/orders/${id}/status`, { order_status: status, notes });
         try {
-          await setDoc(doc(db, 'orders', String(id)), stripUndefined({ order_status: status, updated_at: new Date().toISOString() }), { merge: true });
+          await setDoc(doc(db, 'orders', String(id)), stripUndefined({ order_status: status, owner_email: getActiveOwnerEmail(), updated_at: new Date().toISOString() }), { merge: true });
         } catch {}
         return res.data;
       },
@@ -969,6 +1028,7 @@ export const apiClient = {
             payment_status: res.data?.payment_status,
             total_paid: res.data?.total_paid,
             remaining_balance: res.data?.remaining_balance,
+            owner_email: getActiveOwnerEmail(),
             updated_at: new Date().toISOString()
           }), { merge: true });
         } catch {}
@@ -1029,13 +1089,17 @@ export const apiClient = {
         return res.data;
       },
       async () => {
-        try {
-          await deleteDoc(doc(db, 'orders', orderId));
-        } catch {}
-        const raw = localStorage.getItem('veoma_local_orders');
+        const owned = await getFallbackOrderById(orderId);
+        if (owned) {
+          try {
+            await deleteDoc(doc(db, 'orders', orderId));
+          } catch {}
+        }
+        const key = scopedStorageKey('veoma_local_orders');
+        const raw = localStorage.getItem(key);
         const list: Order[] = raw ? JSON.parse(raw) : [];
         const filtered = list.filter((o) => o.id !== orderId && o.order_id !== orderId);
-        localStorage.setItem('veoma_local_orders', JSON.stringify(filtered));
+        localStorage.setItem(key, JSON.stringify(filtered));
         return { success: true };
       }
     );
@@ -1045,16 +1109,7 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.get(`/api/orders/${orderId}/invoice-data`)).data,
       async () => {
-        let ord: Order | null = null;
-        try {
-          const snap = await getDoc(doc(db, 'orders', orderId));
-          if (snap.exists()) ord = snap.data() as Order;
-        } catch {}
-        if (!ord) {
-          const raw = localStorage.getItem('veoma_local_orders');
-          const list: Order[] = raw ? JSON.parse(raw) : [];
-          ord = list.find((o) => o.id === orderId || o.order_id === orderId) || null;
-        }
+        const ord = await getFallbackOrderById(orderId);
         if (!ord) throw new Error('Order not found');
         return {
           company_name: 'VEOMA LABS',
@@ -1107,13 +1162,8 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.get('/api/inventory', { params: { material_type: materialType } })).data,
       async () => {
-        try {
-          const snap = await getDocs(collection(db, 'inventory'));
-          const list: InventoryItem[] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as InventoryItem));
-          return materialType ? list.filter((i) => i.material_type === materialType) : list;
-        } catch {
-          return [];
-        }
+        const list = await fetchCollectionOrLocal<InventoryItem>('inventory', 'veoma_local_inventory');
+        return materialType ? list.filter((i) => i.material_type === materialType) : list;
       }
     );
   },
@@ -1121,7 +1171,10 @@ export const apiClient = {
   listLowStock: async (): Promise<InventoryItem[]> => {
     return safeApiCall(
       async () => (await api.get('/api/inventory/low-stock')).data,
-      () => []
+      async () => {
+        const list = await fetchCollectionOrLocal<InventoryItem>('inventory', 'veoma_local_inventory');
+        return list.filter((i) => (Number(i.current_stock_grams) || 0) <= (Number(i.min_threshold_grams) || 0));
+      }
     );
   },
 
@@ -1157,8 +1210,13 @@ export const apiClient = {
       },
       async () => {
         try {
-          await deleteDoc(doc(db, 'inventory', String(id)));
+          const snap = await getDoc(doc(db, 'inventory', String(id)));
+          if (snap.exists() && belongsToActiveOwner(snap.data())) {
+            await deleteDoc(doc(db, 'inventory', String(id)));
+          }
         } catch {}
+        const existing = await fetchCollectionOrLocal<InventoryItem>('inventory', 'veoma_local_inventory');
+        localStorage.setItem(scopedStorageKey('veoma_local_inventory'), JSON.stringify(existing.filter((i) => i.id !== id)));
         return { success: true };
       }
     );
@@ -1168,21 +1226,60 @@ export const apiClient = {
   listPrinters: async (): Promise<Printer[]> => {
     return safeApiCall(
       async () => (await api.get('/api/printers')).data,
-      () => DEFAULT_PRINTERS
+      async () => {
+        const list = await fetchCollectionOrLocal<Printer>('printers', 'veoma_local_printers');
+        if (list.length === 0 && getActiveOwnerEmail() === DEFAULT_ADMIN_EMAIL) {
+          return DEFAULT_PRINTERS;
+        }
+        return list;
+      }
     );
   },
 
   addPrinter: async (printer: any): Promise<Printer> => {
     return safeApiCall(
-      async () => (await api.post('/api/printers', printer)).data,
-      () => ({ id: 'p-' + Date.now(), ...printer })
+      async () => {
+        const res = await api.post('/api/printers', printer);
+        try {
+          await setDoc(doc(db, 'printers', String(res.data.id)), stripUndefined({ ...res.data, owner_email: res.data?.owner_email || getActiveOwnerEmail() }), { merge: true });
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const ownerEmail = getActiveOwnerEmail();
+        const existing = await fetchCollectionOrLocal<Printer>('printers', 'veoma_local_printers');
+        const newPrinter: any = { id: 'p-' + Date.now(), owner_email: ownerEmail, ...printer };
+        try {
+          await setDoc(doc(db, 'printers', newPrinter.id), stripUndefined(newPrinter), { merge: true });
+        } catch {}
+        localStorage.setItem(scopedStorageKey('veoma_local_printers'), JSON.stringify([newPrinter, ...existing]));
+        return newPrinter as Printer;
+      }
     );
   },
 
   updatePrinter: async (id: string, printer: any): Promise<Printer> => {
     return safeApiCall(
-      async () => (await api.put(`/api/printers/${id}`, printer)).data,
-      () => ({ id, ...printer })
+      async () => {
+        const res = await api.put(`/api/printers/${id}`, printer);
+        try {
+          await setDoc(doc(db, 'printers', String(id)), stripUndefined({ ...res.data, owner_email: res.data?.owner_email || getActiveOwnerEmail() }), { merge: true });
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const ownerEmail = getActiveOwnerEmail();
+        const existing = await fetchCollectionOrLocal<Printer>('printers', 'veoma_local_printers');
+        const payload = { id, owner_email: ownerEmail, ...printer };
+        try {
+          await setDoc(doc(db, 'printers', String(id)), stripUndefined(payload), { merge: true });
+        } catch {}
+        const updated = existing.some((p) => p.id === id)
+          ? existing.map((p) => (p.id === id ? { ...p, ...payload } : p))
+          : [payload, ...existing];
+        localStorage.setItem(scopedStorageKey('veoma_local_printers'), JSON.stringify(updated));
+        return payload as Printer;
+      }
     );
   },
 
@@ -1197,8 +1294,13 @@ export const apiClient = {
       },
       async () => {
         try {
-          await deleteDoc(doc(db, 'printers', String(id)));
+          const snap = await getDoc(doc(db, 'printers', String(id)));
+          if (snap.exists() && belongsToActiveOwner(snap.data())) {
+            await deleteDoc(doc(db, 'printers', String(id)));
+          }
         } catch {}
+        const existing = await fetchCollectionOrLocal<Printer>('printers', 'veoma_local_printers');
+        localStorage.setItem(scopedStorageKey('veoma_local_printers'), JSON.stringify(existing.filter((p) => p.id !== id)));
         return { success: true };
       }
     );
@@ -1209,12 +1311,12 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.get('/api/expenses', { params: filters })).data,
       async () => {
-        try {
-          const snap = await getDocs(collection(db, 'expenses'));
-          return snap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyExpense));
-        } catch {
-          return [];
+        let list = await fetchCollectionOrLocal<DailyExpense>('expenses', 'veoma_local_expenses');
+        list = list.filter((e: any) => !e.is_archived);
+        if (filters?.category) {
+          list = list.filter((e) => e.category === filters.category);
         }
+        return list;
       }
     );
   },
@@ -1224,14 +1326,15 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/expenses', expense);
         try {
-          await setDoc(doc(db, 'expenses', String(res.data.id)), stripUndefined(res.data), { merge: true });
+          await setDoc(doc(db, 'expenses', String(res.data.id)), stripUndefined({ ...res.data, owner_email: res.data?.owner_email || getActiveOwnerEmail() }), { merge: true });
         } catch (e) {
           console.warn('Firestore expense sync warning:', e);
         }
         return res.data;
       },
       async () => {
-        const newExp: DailyExpense = {
+        const ownerEmail = getActiveOwnerEmail();
+        const newExp: any = {
           id: 'exp-' + Date.now(),
           expense_code: 'EXP-' + Math.floor(1000 + Math.random() * 9000),
           expense_date: expense.expense_date || new Date().toISOString(),
@@ -1242,12 +1345,15 @@ export const apiClient = {
           description: expense.description || '',
           receipt_url: expense.receipt_url || undefined,
           is_archived: false,
+          owner_email: ownerEmail,
           created_at: new Date().toISOString()
         };
         try {
           await setDoc(doc(db, 'expenses', newExp.id), stripUndefined(newExp));
         } catch {}
-        return newExp;
+        const existing = await fetchCollectionOrLocal<DailyExpense>('expenses', 'veoma_local_expenses');
+        localStorage.setItem(scopedStorageKey('veoma_local_expenses'), JSON.stringify([newExp, ...existing]));
+        return newExp as DailyExpense;
       }
     );
   },
@@ -1272,11 +1378,22 @@ export const apiClient = {
 
   deleteExpense: async (id: string) => {
     return safeApiCall(
-      async () => (await api.delete(`/api/expenses/${id}`)).data,
       async () => {
+        const res = await api.delete(`/api/expenses/${id}`);
         try {
           await deleteDoc(doc(db, 'expenses', id));
         } catch {}
+        return res.data;
+      },
+      async () => {
+        try {
+          const snap = await getDoc(doc(db, 'expenses', id));
+          if (snap.exists() && belongsToActiveOwner(snap.data())) {
+            await deleteDoc(doc(db, 'expenses', id));
+          }
+        } catch {}
+        const existing = await fetchCollectionOrLocal<DailyExpense>('expenses', 'veoma_local_expenses');
+        localStorage.setItem(scopedStorageKey('veoma_local_expenses'), JSON.stringify(existing.filter((e) => e.id !== id)));
         return { success: true };
       }
     );
@@ -1322,13 +1439,14 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/finance/employees', emp);
         try {
-          await setDoc(doc(db, 'employees', String(res.data.id)), stripUndefined(res.data), { merge: true });
+          await setDoc(doc(db, 'employees', String(res.data.id)), stripUndefined({ ...res.data, owner_email: res.data?.owner_email || getActiveOwnerEmail() }), { merge: true });
         } catch {}
         return res.data;
       },
       async () => {
+        const ownerEmail = getActiveOwnerEmail();
         const existing = await fetchCollectionOrLocal<Employee>('employees', 'veoma_local_employees');
-        const newEmp: Employee = {
+        const newEmp: any = {
           id: 'emp-' + Date.now(),
           employee_id: emp.employee_id?.trim() || `VOM-EMP-${String(existing.length + 1).padStart(2, '0')}`,
           full_name: emp.full_name?.trim() || 'Employee',
@@ -1337,14 +1455,15 @@ export const apiClient = {
           email: emp.email || undefined,
           base_salary: Number(emp.base_salary) || 0,
           joining_date: new Date().toISOString(),
-          is_active: true
+          is_active: true,
+          owner_email: ownerEmail
         };
         try {
           await setDoc(doc(db, 'employees', newEmp.id), stripUndefined(newEmp), { merge: true });
         } catch {}
         const updated = [newEmp, ...existing];
-        localStorage.setItem('veoma_local_employees', JSON.stringify(updated));
-        return newEmp;
+        localStorage.setItem(scopedStorageKey('veoma_local_employees'), JSON.stringify(updated));
+        return newEmp as Employee;
       }
     );
   },
@@ -1360,10 +1479,13 @@ export const apiClient = {
       },
       async () => {
         try {
-          await deleteDoc(doc(db, 'employees', String(id)));
+          const snap = await getDoc(doc(db, 'employees', String(id)));
+          if (snap.exists() && belongsToActiveOwner(snap.data())) {
+            await deleteDoc(doc(db, 'employees', String(id)));
+          }
         } catch {}
         const existing = await fetchCollectionOrLocal<Employee>('employees', 'veoma_local_employees');
-        localStorage.setItem('veoma_local_employees', JSON.stringify(existing.filter((e) => e.id !== id)));
+        localStorage.setItem(scopedStorageKey('veoma_local_employees'), JSON.stringify(existing.filter((e) => e.id !== id)));
         return { success: true };
       }
     );
@@ -1384,11 +1506,12 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/finance/salaries', sal);
         try {
-          await setDoc(doc(db, 'salaries', String(res.data.id)), stripUndefined(res.data), { merge: true });
+          await setDoc(doc(db, 'salaries', String(res.data.id)), stripUndefined({ ...res.data, owner_email: res.data?.owner_email || getActiveOwnerEmail() }), { merge: true });
         } catch {}
         return res.data;
       },
       async () => {
+        const ownerEmail = getActiveOwnerEmail();
         const [existingSal, emps] = await Promise.all([
           fetchCollectionOrLocal<SalaryRecord>('salaries', 'veoma_local_salaries'),
           fetchCollectionOrLocal<Employee>('employees', 'veoma_local_employees')
@@ -1405,7 +1528,7 @@ export const apiClient = {
         const paid = roundMoney(Number(sal.amount_paid) || 0);
         const rem = roundMoney(totalPayable - paid);
         const status = paid >= totalPayable ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'UNPAID');
-        const newSal: SalaryRecord = {
+        const newSal: any = {
           id: 'sal-' + Date.now(),
           employee_id: sal.employee_id,
           employee_name: emp?.full_name || sal.employee_name || 'Employee',
@@ -1419,13 +1542,14 @@ export const apiClient = {
           payment_status: status,
           payment_date: paid > 0 ? new Date().toISOString() : undefined,
           payment_method: sal.payment_method || 'BANK_TRANSFER',
-          notes: sal.notes
+          notes: sal.notes,
+          owner_email: ownerEmail
         };
         try {
           await setDoc(doc(db, 'salaries', newSal.id), stripUndefined(newSal), { merge: true });
         } catch {}
-        localStorage.setItem('veoma_local_salaries', JSON.stringify([newSal, ...existingSal]));
-        return newSal;
+        localStorage.setItem(scopedStorageKey('veoma_local_salaries'), JSON.stringify([newSal, ...existingSal]));
+        return newSal as SalaryRecord;
       }
     );
   },
@@ -1441,10 +1565,13 @@ export const apiClient = {
       },
       async () => {
         try {
-          await deleteDoc(doc(db, 'salaries', String(id)));
+          const snap = await getDoc(doc(db, 'salaries', String(id)));
+          if (snap.exists() && belongsToActiveOwner(snap.data())) {
+            await deleteDoc(doc(db, 'salaries', String(id)));
+          }
         } catch {}
         const existing = await fetchCollectionOrLocal<SalaryRecord>('salaries', 'veoma_local_salaries');
-        localStorage.setItem('veoma_local_salaries', JSON.stringify(existing.filter((s) => s.id !== id)));
+        localStorage.setItem(scopedStorageKey('veoma_local_salaries'), JSON.stringify(existing.filter((s) => s.id !== id)));
         return { success: true };
       }
     );
@@ -1462,29 +1589,31 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/finance/rent', rent);
         try {
-          await setDoc(doc(db, 'rent_records', String(res.data.id)), stripUndefined(res.data), { merge: true });
+          await setDoc(doc(db, 'rent_records', String(res.data.id)), stripUndefined({ ...res.data, owner_email: res.data?.owner_email || getActiveOwnerEmail() }), { merge: true });
         } catch {}
         return res.data;
       },
       async () => {
+        const ownerEmail = getActiveOwnerEmail();
         const existing = await fetchCollectionOrLocal<RentRecord>('rent_records', 'veoma_local_rent');
         if (existing.some((r) => r.rent_month === rent.rent_month?.trim())) {
           throw new Error(`Rent for month ${rent.rent_month} has already been recorded.`);
         }
-        const newRent: RentRecord = {
+        const newRent: any = {
           id: 'rent-' + Date.now(),
           rent_month: rent.rent_month?.trim(),
           amount: Number(rent.amount) || 0,
           payment_date: new Date().toISOString(),
           payment_method: rent.payment_method || 'BANK_TRANSFER',
           paid_to: rent.paid_to || 'Landlord',
-          notes: rent.notes
+          notes: rent.notes,
+          owner_email: ownerEmail
         };
         try {
           await setDoc(doc(db, 'rent_records', newRent.id), stripUndefined(newRent), { merge: true });
         } catch {}
-        localStorage.setItem('veoma_local_rent', JSON.stringify([newRent, ...existing]));
-        return newRent;
+        localStorage.setItem(scopedStorageKey('veoma_local_rent'), JSON.stringify([newRent, ...existing]));
+        return newRent as RentRecord;
       }
     );
   },
@@ -1500,10 +1629,13 @@ export const apiClient = {
       },
       async () => {
         try {
-          await deleteDoc(doc(db, 'rent_records', String(id)));
+          const snap = await getDoc(doc(db, 'rent_records', String(id)));
+          if (snap.exists() && belongsToActiveOwner(snap.data())) {
+            await deleteDoc(doc(db, 'rent_records', String(id)));
+          }
         } catch {}
         const existing = await fetchCollectionOrLocal<RentRecord>('rent_records', 'veoma_local_rent');
-        localStorage.setItem('veoma_local_rent', JSON.stringify(existing.filter((r) => r.id !== id)));
+        localStorage.setItem(scopedStorageKey('veoma_local_rent'), JSON.stringify(existing.filter((r) => r.id !== id)));
         return { success: true };
       }
     );
@@ -1521,26 +1653,28 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/finance/recurring', rec);
         try {
-          await setDoc(doc(db, 'recurring_expenses', String(res.data.id)), stripUndefined(res.data), { merge: true });
+          await setDoc(doc(db, 'recurring_expenses', String(res.data.id)), stripUndefined({ ...res.data, owner_email: res.data?.owner_email || getActiveOwnerEmail() }), { merge: true });
         } catch {}
         return res.data;
       },
       async () => {
+        const ownerEmail = getActiveOwnerEmail();
         const existing = await fetchCollectionOrLocal<RecurringExpense>('recurring_expenses', 'veoma_local_recurring');
-        const newRec: RecurringExpense = {
+        const newRec: any = {
           id: 'rec-' + Date.now(),
           name: rec.name?.trim(),
           category: rec.category?.trim() || 'General',
           monthly_amount: Number(rec.monthly_amount) || 0,
           default_day_of_month: rec.default_day_of_month || 1,
           is_active: true,
-          notes: rec.notes
+          notes: rec.notes,
+          owner_email: ownerEmail
         };
         try {
           await setDoc(doc(db, 'recurring_expenses', newRec.id), stripUndefined(newRec), { merge: true });
         } catch {}
-        localStorage.setItem('veoma_local_recurring', JSON.stringify([newRec, ...existing]));
-        return newRec;
+        localStorage.setItem(scopedStorageKey('veoma_local_recurring'), JSON.stringify([newRec, ...existing]));
+        return newRec as RecurringExpense;
       }
     );
   },
@@ -1556,10 +1690,13 @@ export const apiClient = {
       },
       async () => {
         try {
-          await deleteDoc(doc(db, 'recurring_expenses', String(id)));
+          const snap = await getDoc(doc(db, 'recurring_expenses', String(id)));
+          if (snap.exists() && belongsToActiveOwner(snap.data())) {
+            await deleteDoc(doc(db, 'recurring_expenses', String(id)));
+          }
         } catch {}
         const existing = await fetchCollectionOrLocal<RecurringExpense>('recurring_expenses', 'veoma_local_recurring');
-        localStorage.setItem('veoma_local_recurring', JSON.stringify(existing.filter((r) => r.id !== id)));
+        localStorage.setItem(scopedStorageKey('veoma_local_recurring'), JSON.stringify(existing.filter((r) => r.id !== id)));
         return { success: true };
       }
     );
@@ -1616,15 +1753,16 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/workshops', ws);
         try {
-          await setDoc(doc(db, 'workshops', String(res.data.id)), stripUndefined(res.data), { merge: true });
+          await setDoc(doc(db, 'workshops', String(res.data.id)), stripUndefined({ ...res.data, owner_email: res.data?.owner_email || getActiveOwnerEmail() }), { merge: true });
         } catch {}
         return res.data;
       },
       async () => {
+        const ownerEmail = getActiveOwnerEmail();
         const existing = await fetchCollectionOrLocal<Workshop>('workshops', 'veoma_local_workshops');
         const year = new Date().getFullYear();
         const code = `WS-${year}-${String(existing.length + 1).padStart(4, '0')}`;
-        const newWs: Workshop = {
+        const newWs: any = {
           id: 'ws-' + Date.now(),
           workshop_code: code,
           name: ws.name?.trim() || 'Workshop',
@@ -1644,13 +1782,14 @@ export const apiClient = {
           status: 'UPCOMING',
           notes: ws.notes || undefined,
           participants: [],
-          expenses: []
+          expenses: [],
+          owner_email: ownerEmail
         };
         try {
           await setDoc(doc(db, 'workshops', newWs.id), stripUndefined(newWs), { merge: true });
         } catch {}
-        localStorage.setItem('veoma_local_workshops', JSON.stringify([newWs, ...existing]));
-        return newWs;
+        localStorage.setItem(scopedStorageKey('veoma_local_workshops'), JSON.stringify([newWs, ...existing]));
+        return newWs as Workshop;
       }
     );
   },
@@ -1666,10 +1805,13 @@ export const apiClient = {
       },
       async () => {
         try {
-          await deleteDoc(doc(db, 'workshops', String(id)));
+          const snap = await getDoc(doc(db, 'workshops', String(id)));
+          if (snap.exists() && belongsToActiveOwner(snap.data())) {
+            await deleteDoc(doc(db, 'workshops', String(id)));
+          }
         } catch {}
         const existing = await fetchCollectionOrLocal<Workshop>('workshops', 'veoma_local_workshops');
-        localStorage.setItem('veoma_local_workshops', JSON.stringify(existing.filter((w) => w.id !== id && w.workshop_code !== id)));
+        localStorage.setItem(scopedStorageKey('veoma_local_workshops'), JSON.stringify(existing.filter((w) => w.id !== id && w.workshop_code !== id)));
         return { success: true };
       }
     );
@@ -1698,7 +1840,7 @@ export const apiClient = {
           notes: part.notes
         };
         if (idx !== -1) {
-          const ws = { ...existing[idx] };
+          const ws: any = { ...existing[idx], owner_email: (existing[idx] as any).owner_email || getActiveOwnerEmail() };
           const parts = [...(ws.participants || []), newPart];
           ws.participants = parts;
           ws.total_participants = parts.length;
@@ -1710,7 +1852,7 @@ export const apiClient = {
           try {
             await setDoc(doc(db, 'workshops', String(ws.id)), stripUndefined(ws), { merge: true });
           } catch {}
-          localStorage.setItem('veoma_local_workshops', JSON.stringify(existing));
+          localStorage.setItem(scopedStorageKey('veoma_local_workshops'), JSON.stringify(existing));
         }
         return newPart;
       }
@@ -1735,7 +1877,7 @@ export const apiClient = {
           notes: exp.notes || undefined
         };
         if (idx !== -1) {
-          const ws = { ...existing[idx] };
+          const ws: any = { ...existing[idx], owner_email: (existing[idx] as any).owner_email || getActiveOwnerEmail() };
           const exps = [...(ws.expenses || []), newExp];
           ws.expenses = exps;
           ws.total_expenses = roundMoney(exps.reduce((s, e) => s + (Number(e.amount) || 0), 0));
@@ -1744,7 +1886,7 @@ export const apiClient = {
           try {
             await setDoc(doc(db, 'workshops', String(ws.id)), stripUndefined(ws), { merge: true });
           } catch {}
-          localStorage.setItem('veoma_local_workshops', JSON.stringify(existing));
+          localStorage.setItem(scopedStorageKey('veoma_local_workshops'), JSON.stringify(existing));
         }
         return newExp;
       }
@@ -1755,7 +1897,41 @@ export const apiClient = {
   getGSTSalesRegister: async (month?: string) => {
     return safeApiCall(
       async () => (await api.get('/api/gst/sales-register', { params: { month } })).data,
-      () => ({ month: month || 'Current', invoices: [], total_taxable: 0, total_cgst: 0, total_sgst: 0, total_igst: 0, total_tax: 0 })
+      async () => {
+        const orders = await fetchCollectionOrLocal<Order>('orders', 'veoma_local_orders');
+        const gstOrders = orders.filter((o) => {
+          if (!o.gst_applicable) return false;
+          if (month && o.order_date && !String(o.order_date).startsWith(month)) return false;
+          return true;
+        });
+        const invoices = gstOrders.map((o) => ({
+          id: o.id,
+          invoice_number: o.invoice_number || o.order_id,
+          invoice_date: o.order_date,
+          customer_name: o.customer_name,
+          customer_gstin: o.customer_gstin,
+          place_of_supply: o.place_of_supply,
+          taxable_value: Number(o.taxable_value ?? o.agreed_selling_price) || 0,
+          gst_rate: Number(o.gst_rate) || 18,
+          cgst: Number(o.cgst_amount) || 0,
+          sgst: Number(o.sgst_amount) || 0,
+          igst: Number(o.igst_amount) || 0,
+          total_invoice_value: Number(o.total_invoice_amount) || 0
+        }));
+        const total_taxable = roundMoney(invoices.reduce((s, inv) => s + inv.taxable_value, 0));
+        const total_cgst = roundMoney(invoices.reduce((s, inv) => s + inv.cgst, 0));
+        const total_sgst = roundMoney(invoices.reduce((s, inv) => s + inv.sgst, 0));
+        const total_igst = roundMoney(invoices.reduce((s, inv) => s + inv.igst, 0));
+        return {
+          month: month || 'Current',
+          invoices,
+          total_taxable,
+          total_cgst,
+          total_sgst,
+          total_igst,
+          total_tax: roundMoney(total_cgst + total_sgst + total_igst)
+        };
+      }
     );
   },
 
@@ -1768,11 +1944,11 @@ export const apiClient = {
 
         const [allOrders, allExpenses, allWorkshops, allRents, allSalaries, allPrinters] = await Promise.all([
           fetchCollectionOrLocal<Order>('orders', 'veoma_local_orders'),
-          fetchCollectionOrLocal<DailyExpense>('expenses'),
-          fetchCollectionOrLocal<Workshop>('workshops'),
-          fetchCollectionOrLocal<RentRecord>('rent_records'),
-          fetchCollectionOrLocal<SalaryRecord>('salaries'),
-          fetchCollectionOrLocal<Printer>('printers')
+          fetchCollectionOrLocal<DailyExpense>('expenses', 'veoma_local_expenses'),
+          fetchCollectionOrLocal<Workshop>('workshops', 'veoma_local_workshops'),
+          fetchCollectionOrLocal<RentRecord>('rent_records', 'veoma_local_rent'),
+          fetchCollectionOrLocal<SalaryRecord>('salaries', 'veoma_local_salaries'),
+          fetchCollectionOrLocal<Printer>('printers', 'veoma_local_printers')
         ]);
 
         const orders = allOrders.filter((o) => inDateRange(o.order_date, dtStart, dtEnd));
@@ -1849,7 +2025,9 @@ export const apiClient = {
         const expenseCategoryChart = Object.entries(catMap).map(([name, value]) => ({ name, value }));
 
         // Printer activity breakdown
-        const printersList = allPrinters.length > 0 ? allPrinters : DEFAULT_PRINTERS;
+        const printersList = allPrinters.length > 0
+          ? allPrinters
+          : (getActiveOwnerEmail() === DEFAULT_ADMIN_EMAIL ? DEFAULT_PRINTERS : []);
         const printerActivityChart = printersList.map((p) => {
           let grams = 0;
           let count = 0;
@@ -1901,10 +2079,10 @@ export const apiClient = {
         const { dtStart, dtEnd, startStr, endStr } = computeDateRange(filterType, startDate, endDate);
         const [allOrders, allExpenses, allWorkshops, allRents, allSalaries] = await Promise.all([
           fetchCollectionOrLocal<Order>('orders', 'veoma_local_orders'),
-          fetchCollectionOrLocal<DailyExpense>('expenses'),
-          fetchCollectionOrLocal<Workshop>('workshops'),
-          fetchCollectionOrLocal<RentRecord>('rent_records'),
-          fetchCollectionOrLocal<SalaryRecord>('salaries')
+          fetchCollectionOrLocal<DailyExpense>('expenses', 'veoma_local_expenses'),
+          fetchCollectionOrLocal<Workshop>('workshops', 'veoma_local_workshops'),
+          fetchCollectionOrLocal<RentRecord>('rent_records', 'veoma_local_rent'),
+          fetchCollectionOrLocal<SalaryRecord>('salaries', 'veoma_local_salaries')
         ]);
         const orders = allOrders.filter((o) => inDateRange(o.order_date, dtStart, dtEnd));
         const expenses = allExpenses.filter((e: any) => !e.is_archived && inDateRange(e.expense_date, dtStart, dtEnd));
@@ -1957,9 +2135,15 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.get('/api/settings')).data,
       async () => {
+        const owner = getActiveOwnerEmail();
+        const settingsDocId = !owner || owner === DEFAULT_ADMIN_EMAIL ? 'general' : `general_${owner}`;
         try {
-          const snap = await getDoc(doc(db, 'settings', 'general'));
+          const snap = await getDoc(doc(db, 'settings', settingsDocId));
           if (snap.exists()) return snap.data();
+        } catch {}
+        try {
+          const raw = localStorage.getItem(scopedStorageKey('veoma_local_settings'));
+          if (raw) return JSON.parse(raw);
         } catch {}
         return {
           company_settings: {
@@ -1978,8 +2162,14 @@ export const apiClient = {
     return safeApiCall(
       async () => (await api.post('/api/settings/company', settings)).data,
       async () => {
+        const owner = getActiveOwnerEmail();
+        const settingsDocId = !owner || owner === DEFAULT_ADMIN_EMAIL ? 'general' : `general_${owner}`;
+        const payload = { company_settings: settings, owner_email: owner };
         try {
-          await setDoc(doc(db, 'settings', 'general'), { company_settings: settings }, { merge: true });
+          await setDoc(doc(db, 'settings', settingsDocId), payload, { merge: true });
+        } catch {}
+        try {
+          localStorage.setItem(scopedStorageKey('veoma_local_settings'), JSON.stringify(payload));
         } catch {}
         return settings;
       }
@@ -2036,9 +2226,10 @@ export const apiClient = {
         apiClient.listRentRecords(),
         apiClient.listRecurringExpenses()
       ]);
+      const ownerEmail = getActiveOwnerEmail();
       const syncCollection = async (colName: string, rows: any[]) => {
         for (const row of rows) {
-          await setDoc(doc(db, colName, String(row.id)), stripUndefined(row), { merge: true });
+          await setDoc(doc(db, colName, String(row.id)), stripUndefined({ ...row, owner_email: row.owner_email || ownerEmail }), { merge: true });
         }
       };
       await Promise.all([

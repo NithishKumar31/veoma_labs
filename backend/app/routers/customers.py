@@ -5,13 +5,22 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Customer, Order, User
 from ..schemas import CustomerCreate, CustomerUpdate, CustomerResponse
-from ..auth import get_current_user, log_audit, require_super_admin
+from ..auth import get_current_user, log_audit, require_super_admin, get_owner_email
 
 router = APIRouter(prefix="/api/customers", tags=["Customers"])
 
 def generate_customer_code(db: Session) -> str:
-    count = db.query(Customer).count()
-    return f"CUST-{count + 1:04d}"
+    prefix = "CUST-"
+    codes = [c[0] for c in db.query(Customer.customer_code).filter(Customer.customer_code.like(f"{prefix}%")).all()]
+    max_num = 0
+    for code in codes:
+        try:
+            num = int(code.replace(prefix, ""))
+            if num > max_num:
+                max_num = num
+        except ValueError:
+            pass
+    return f"{prefix}{max_num + 1:04d}"
 
 @router.get("", response_model=List[CustomerResponse])
 def list_customers(
@@ -20,7 +29,8 @@ def list_customers(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(Customer)
+    owner_email = get_owner_email(current_user)
+    query = db.query(Customer).filter(Customer.owner_email == owner_email)
     if search:
         search_filter = f"%{search}%"
         query = query.filter(
@@ -39,13 +49,18 @@ def create_customer(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    # Check duplicate phone
-    existing = db.query(Customer).filter(Customer.phone == customer_in.phone.strip()).first()
+    owner_email = get_owner_email(current_user)
+    # Check duplicate phone within this user's workspace
+    existing = db.query(Customer).filter(
+        Customer.owner_email == owner_email,
+        Customer.phone == customer_in.phone.strip()
+    ).first()
     if existing:
         return existing
 
     code = generate_customer_code(db)
     customer = Customer(
+        owner_email=owner_email,
         customer_code=code,
         name=customer_in.name.strip(),
         phone=customer_in.phone.strip(),
@@ -75,16 +90,17 @@ def create_customer(
 def delete_customer(
     customer_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    owner_email = get_owner_email(current_user)
+    customer = db.query(Customer).filter(Customer.id == customer_id, Customer.owner_email == owner_email).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
     name = customer.name
     db.delete(customer)
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="DELETE",
         module="CUSTOMERS",
         record_id=customer_id,
@@ -99,11 +115,15 @@ def get_customer_details(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    owner_email = get_owner_email(current_user)
+    customer = db.query(Customer).filter(Customer.id == customer_id, Customer.owner_email == owner_email).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
-    orders = db.query(Order).filter(Order.customer_id == customer.id).order_by(Order.order_date.desc()).all()
+    orders = db.query(Order).filter(
+        Order.customer_id == customer.id,
+        Order.owner_email == owner_email
+    ).order_by(Order.order_date.desc()).all()
     total_orders = len(orders)
     total_order_value = sum((o.agreed_selling_price for o in orders), Decimal("0.00"))
     total_payments = sum((o.total_paid for o in orders), Decimal("0.00"))
@@ -138,7 +158,8 @@ def update_customer(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    owner_email = get_owner_email(current_user)
+    customer = db.query(Customer).filter(Customer.id == customer_id, Customer.owner_email == owner_email).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
@@ -177,16 +198,17 @@ def update_customer(
 def delete_customer(
     customer_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    owner_email = get_owner_email(current_user)
+    customer = db.query(Customer).filter(Customer.id == customer_id, Customer.owner_email == owner_email).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
     name = customer.name
     db.delete(customer)
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="DELETE",
         module="CUSTOMERS",
         record_id=customer_id,

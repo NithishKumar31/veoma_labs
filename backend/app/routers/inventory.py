@@ -9,7 +9,7 @@ from ..schemas import (
     InventoryItemCreate, InventoryItemResponse, InventoryPurchaseCreate,
     StockAdjustmentCreate, InventoryMovementResponse
 )
-from ..auth import get_current_user, check_permission, log_audit, require_super_admin
+from ..auth import get_current_user, check_permission, log_audit, require_super_admin, get_owner_email
 from ..services.calculation import round_money
 
 router = APIRouter(prefix="/api/inventory", tags=["Inventory & Filaments"])
@@ -20,7 +20,11 @@ def list_inventory_items(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(InventoryItem).filter(InventoryItem.is_active == True)
+    owner_email = get_owner_email(current_user)
+    query = db.query(InventoryItem).filter(
+        InventoryItem.owner_email == owner_email,
+        InventoryItem.is_active == True
+    )
     if material_type:
         query = query.filter(InventoryItem.material_type == material_type.upper().strip())
     return query.order_by(InventoryItem.material_type, InventoryItem.colour).all()
@@ -30,7 +34,9 @@ def list_low_stock(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    owner_email = get_owner_email(current_user)
     return db.query(InventoryItem).filter(
+        InventoryItem.owner_email == owner_email,
         InventoryItem.is_active == True,
         InventoryItem.current_stock_grams <= InventoryItem.min_threshold_grams
     ).all()
@@ -41,7 +47,9 @@ def create_inventory_item(
     db: Session = Depends(get_db),
     current_user: User = Depends(check_permission("can_manage_inventory"))
 ):
+    owner_email = get_owner_email(current_user)
     item = InventoryItem(
+        owner_email=owner_email,
         material_type=item_in.material_type.upper().strip(),
         brand=item_in.brand.strip(),
         colour=item_in.colour.strip(),
@@ -86,10 +94,12 @@ def record_purchase(
     db: Session = Depends(get_db),
     current_user: User = Depends(check_permission("can_manage_inventory"))
 ):
+    owner_email = get_owner_email(current_user)
     total_weight = purchase_in.spool_weight_grams * Decimal(str(purchase_in.quantity_spools))
     cost_per_gram = round_money(purchase_in.purchase_price / total_weight) if total_weight > 0 else Decimal("0.00")
 
     purchase = InventoryPurchase(
+        owner_email=owner_email,
         purchase_date=purchase_in.purchase_date or datetime.utcnow(),
         supplier=purchase_in.supplier.strip(),
         brand=purchase_in.brand.strip(),
@@ -108,6 +118,7 @@ def record_purchase(
 
     # Find or create corresponding InventoryItem
     item = db.query(InventoryItem).filter(
+        InventoryItem.owner_email == owner_email,
         InventoryItem.material_type == purchase.material_type,
         InventoryItem.colour == purchase.colour,
         InventoryItem.brand == purchase.brand,
@@ -116,6 +127,7 @@ def record_purchase(
 
     if not item:
         item = InventoryItem(
+            owner_email=owner_email,
             material_type=purchase.material_type,
             brand=purchase.brand,
             colour=purchase.colour,
@@ -163,7 +175,11 @@ def manual_stock_adjustment(
     db: Session = Depends(get_db),
     current_user: User = Depends(check_permission("can_manage_inventory"))
 ):
-    item = db.query(InventoryItem).filter(InventoryItem.id == adj.inventory_item_id).first()
+    owner_email = get_owner_email(current_user)
+    item = db.query(InventoryItem).filter(
+        InventoryItem.id == adj.inventory_item_id,
+        InventoryItem.owner_email == owner_email
+    ).first()
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
 
@@ -214,7 +230,8 @@ def list_movements(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(InventoryMovement)
+    owner_email = get_owner_email(current_user)
+    query = db.query(InventoryMovement).join(InventoryItem).filter(InventoryItem.owner_email == owner_email)
     if item_id:
         query = query.filter(InventoryMovement.inventory_item_id == item_id)
     return query.order_by(InventoryMovement.created_at.desc()).limit(limit).all()
@@ -224,16 +241,20 @@ def list_movements(
 def delete_inventory_item(
     item_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
-    item = db.query(InventoryItem).filter(InventoryItem.id == item_id).first()
+    owner_email = get_owner_email(current_user)
+    item = db.query(InventoryItem).filter(
+        InventoryItem.id == item_id,
+        InventoryItem.owner_email == owner_email
+    ).first()
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
     name = f"{item.brand} {item.material_type} ({item.colour})"
     db.delete(item)
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="DELETE",
         module="INVENTORY",
         record_id=item_id,

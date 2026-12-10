@@ -30,6 +30,7 @@ class Customer(Base):
     __tablename__ = "customers"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     customer_code = Column(String(32), unique=True, nullable=False, index=True)
     name = Column(String(128), nullable=False, index=True)
     phone = Column(String(32), nullable=False, index=True)
@@ -48,6 +49,7 @@ class Printer(Base):
     __tablename__ = "printers"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     name = Column(String(128), nullable=False)
     model = Column(String(128), nullable=False)
     technology = Column(String(32), default="FDM") # FDM, RESIN, OTHER
@@ -75,6 +77,7 @@ class Order(Base):
     __tablename__ = "orders"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     order_id = Column(String(64), unique=True, nullable=False, index=True)
     customer_id = Column(String(36), ForeignKey("customers.id"), nullable=False, index=True)
     order_date = Column(DateTime, default=datetime.utcnow, nullable=False)
@@ -175,6 +178,7 @@ class InventoryItem(Base):
     __tablename__ = "inventory_items"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     material_type = Column(String(32), nullable=False, index=True) # PLA, ABS, PETG, TPU, RESIN, OTHER
     brand = Column(String(64), nullable=False, default="Generic")
     colour = Column(String(64), nullable=False, default="Black")
@@ -192,6 +196,7 @@ class InventoryPurchase(Base):
     __tablename__ = "inventory_purchases"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     purchase_date = Column(DateTime, default=datetime.utcnow, nullable=False)
     supplier = Column(String(128), nullable=False)
     brand = Column(String(64), nullable=False)
@@ -239,6 +244,7 @@ class DailyExpense(Base):
     __tablename__ = "daily_expenses"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     expense_code = Column(String(64), unique=True, nullable=False, index=True)
     expense_date = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
     category = Column(String(64), nullable=False, index=True)
@@ -257,6 +263,7 @@ class Employee(Base):
     __tablename__ = "employees"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     employee_id = Column(String(32), unique=True, nullable=False, index=True)
     full_name = Column(String(128), nullable=False)
     designation = Column(String(64), nullable=False)
@@ -274,6 +281,7 @@ class SalaryRecord(Base):
     __tablename__ = "salary_records"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     employee_id = Column(String(36), ForeignKey("employees.id"), nullable=False, index=True)
     salary_month = Column(String(7), nullable=False, index=True) # YYYY-MM
     base_salary = Column(Numeric(12, 2), nullable=False)
@@ -300,7 +308,8 @@ class RentRecord(Base):
     __tablename__ = "rent_records"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
-    rent_month = Column(String(7), unique=True, nullable=False, index=True) # YYYY-MM
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
+    rent_month = Column(String(7), nullable=False, index=True) # YYYY-MM
     amount = Column(Numeric(12, 2), default=Decimal("12000.00"), nullable=False)
     payment_date = Column(DateTime, default=datetime.utcnow, nullable=False)
     payment_method = Column(String(32), default="BANK_TRANSFER")
@@ -309,11 +318,16 @@ class RentRecord(Base):
     recorded_by = Column(String(36), ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
+    __table_args__ = (
+        UniqueConstraint("owner_email", "rent_month", name="uq_rent_owner_month"),
+    )
+
 
 class RecurringExpense(Base):
     __tablename__ = "recurring_expenses"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     name = Column(String(128), nullable=False)
     category = Column(String(64), nullable=False)
     monthly_amount = Column(Numeric(12, 2), nullable=False)
@@ -326,6 +340,7 @@ class Workshop(Base):
     __tablename__ = "workshops"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     workshop_code = Column(String(64), unique=True, nullable=False, index=True)
     name = Column(String(255), nullable=False)
     category = Column(String(32), default="3D_PRINTING", nullable=False) # 3D_PRINTING, 3D_DESIGNING, 3D_SCANNING, CUSTOM
@@ -398,6 +413,7 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id = Column(String(36), primary_key=True, default=gen_uuid)
+    owner_email = Column(String(128), nullable=False, default="admin@veomalabs.com", index=True)
     user_id = Column(String(36), ForeignKey("users.id"), nullable=True, index=True)
     username = Column(String(64), nullable=False)
     action = Column(String(32), nullable=False) # CREATE, UPDATE, DELETE, STATUS_CHANGE, OVERRIDE, LOGIN, BACKUP, RESTORE

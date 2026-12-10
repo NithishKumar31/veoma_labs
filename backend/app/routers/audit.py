@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import AuditLog, User
 from ..schemas import AuditLogResponse
-from ..auth import require_super_admin
+from ..auth import require_super_admin, get_owner_email
 
 router = APIRouter(prefix="/api/audit", tags=["Audit Logs"])
 
@@ -16,7 +16,8 @@ def list_audit_logs(
     db: Session = Depends(get_db),
     admin: User = Depends(require_super_admin)
 ):
-    query = db.query(AuditLog)
+    owner_email = get_owner_email(admin)
+    query = db.query(AuditLog).filter(AuditLog.owner_email == owner_email)
     if module:
         query = query.filter(AuditLog.module == module.upper().strip())
     if action:

@@ -6,7 +6,7 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from sqlalchemy.orm import Session
 from ..models import Order, Customer, DailyExpense, Workshop, InventoryItem
 
-def generate_excel_report(db: Session, report_type: str, start_date: str = None, end_date: str = None) -> io.BytesIO:
+def generate_excel_report(db: Session, report_type: str, start_date: str = None, end_date: str = None, owner_email: str = "admin@veomalabs.com") -> io.BytesIO:
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = report_type.upper()
@@ -50,7 +50,7 @@ def generate_excel_report(db: Session, report_type: str, start_date: str = None,
             cell.alignment = Alignment(horizontal="center", vertical="center")
             cell.border = thin_border
 
-        orders = db.query(Order).join(Customer).order_by(Order.order_date.desc()).all()
+        orders = db.query(Order).join(Customer).filter(Order.owner_email == owner_email).order_by(Order.order_date.desc()).all()
         row_idx += 1
 
         total_rev = Decimal("0.00")
@@ -95,7 +95,7 @@ def generate_excel_report(db: Session, report_type: str, start_date: str = None,
             cell.alignment = Alignment(horizontal="center")
             cell.border = thin_border
 
-        expenses = db.query(DailyExpense).filter(DailyExpense.is_archived == False).order_by(DailyExpense.expense_date.desc()).all()
+        expenses = db.query(DailyExpense).filter(DailyExpense.owner_email == owner_email, DailyExpense.is_archived == False).order_by(DailyExpense.expense_date.desc()).all()
         row_idx += 1
         total_exp = Decimal("0.00")
         for e in expenses:
@@ -127,7 +127,7 @@ def generate_excel_report(db: Session, report_type: str, start_date: str = None,
             cell.fill = header_fill
             cell.border = thin_border
 
-        items = db.query(InventoryItem).filter(InventoryItem.is_active == True).all()
+        items = db.query(InventoryItem).filter(InventoryItem.owner_email == owner_email, InventoryItem.is_active == True).all()
         row_idx += 1
         total_val = Decimal("0.00")
         for item in items:

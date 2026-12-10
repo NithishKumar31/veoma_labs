@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from .config import UPLOAD_DIR, COMPANY_NAME, COMPANY_TAGLINE, BASE_DIR
-from .database import engine, Base, SessionLocal
+from .database import engine, Base, SessionLocal, ensure_tenant_schema
 from .seed import seed_data
 from .routers import (
     auth, users, customers, orders, inventory, printers,
@@ -15,8 +15,9 @@ from .routers import (
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: Ensure tables exist and seed default records
+    # Startup: Ensure tables exist, migrate tenant columns safely, and seed default records
     Base.metadata.create_all(bind=engine)
+    ensure_tenant_schema()
     with SessionLocal() as db:
         seed_data(db)
     yield

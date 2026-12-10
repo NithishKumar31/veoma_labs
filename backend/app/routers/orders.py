@@ -14,7 +14,7 @@ from ..schemas import (
     OrderPaymentResponse, PriceSuggestionRequest, PriceSuggestionResponse,
     OrderReconcileActualConsumption
 )
-from ..auth import get_current_user, log_audit, require_super_admin
+from ..auth import get_current_user, log_audit, require_super_admin, get_owner_email
 from ..services.calculation import (
     calculate_production_item_cost, calculate_order_totals,
     suggest_selling_price, round_money
@@ -26,8 +26,17 @@ router = APIRouter(prefix="/api/orders", tags=["Orders & Production"])
 
 def generate_order_id(db: Session) -> str:
     year = datetime.utcnow().year
-    count = db.query(Order).filter(Order.order_id.like(f"VOM-ORD-{year}-%")).count()
-    return f"VOM-ORD-{year}-{count + 1:04d}"
+    prefix = f"VOM-ORD-{year}-"
+    codes = [o[0] for o in db.query(Order.order_id).filter(Order.order_id.like(f"{prefix}%")).all()]
+    max_num = 0
+    for code in codes:
+        try:
+            num = int(code.replace(prefix, ""))
+            if num > max_num:
+                max_num = num
+        except ValueError:
+            pass
+    return f"{prefix}{max_num + 1:04d}"
 
 def generate_payment_code(db: Session, order_id_str: str) -> str:
     count = db.query(OrderPayment).join(Order).filter(Order.order_id == order_id_str).count()
@@ -98,7 +107,8 @@ def list_orders(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(Order).join(Customer)
+    owner_email = get_owner_email(current_user)
+    query = db.query(Order).join(Customer).filter(Order.owner_email == owner_email)
 
     if search:
         search_filter = f"%{search}%"
@@ -139,7 +149,8 @@ def get_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    owner_email = get_owner_email(current_user)
+    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id), Order.owner_email == owner_email).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -155,22 +166,30 @@ def create_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    # 1. Resolve or create customer
+    owner_email = get_owner_email(current_user)
+    # 1. Resolve or create customer within this user's workspace
     customer = None
     clean_gstin = order_in.customer_gstin.strip().upper() if order_in.customer_gstin and order_in.customer_gstin.strip() else None
 
     if order_in.customer_id:
-        customer = db.query(Customer).filter(Customer.id == order_in.customer_id).first()
+        customer = db.query(Customer).filter(
+            Customer.id == order_in.customer_id,
+            Customer.owner_email == owner_email
+        ).first()
         if customer and clean_gstin and not customer.gstin:
             customer.gstin = clean_gstin
             if customer.customer_type == "INDIVIDUAL":
                 customer.customer_type = "BUSINESS"
             db.flush()
     elif order_in.customer_phone and order_in.customer_name:
-        customer = db.query(Customer).filter(Customer.phone == order_in.customer_phone.strip()).first()
+        customer = db.query(Customer).filter(
+            Customer.owner_email == owner_email,
+            Customer.phone == order_in.customer_phone.strip()
+        ).first()
         if not customer:
             from .customers import generate_customer_code
             customer = Customer(
+                owner_email=owner_email,
                 customer_code=generate_customer_code(db),
                 name=order_in.customer_name.strip(),
                 phone=order_in.customer_phone.strip(),
@@ -237,6 +256,7 @@ def create_order(
 
     # 4. Create Order instance
     order = Order(
+        owner_email=owner_email,
         order_id=order_code,
         customer_id=customer.id,
         order_date=datetime.utcnow(),
@@ -297,6 +317,7 @@ def create_order(
     # 6. Automatic Inventory Deduction with 10% wastage allowance & low-stock override check
     for mat_type, est_grams in total_estimated_by_material.items():
         inv_item = db.query(InventoryItem).filter(
+            InventoryItem.owner_email == owner_email,
             InventoryItem.material_type == mat_type,
             InventoryItem.is_active == True
         ).first()
@@ -376,7 +397,8 @@ def update_order_status(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    owner_email = get_owner_email(current_user)
+    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id), Order.owner_email == owner_email).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -412,7 +434,8 @@ def record_order_payment(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    owner_email = get_owner_email(current_user)
+    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id), Order.owner_email == owner_email).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -475,7 +498,8 @@ def reconcile_actual_consumption(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    owner_email = get_owner_email(current_user)
+    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id), Order.owner_email == owner_email).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -502,6 +526,7 @@ def reconcile_actual_consumption(
     # Adjust stock: if diff > 0, we used more than estimated, so deduct diff; if diff < 0, add back abs(diff)
     if diff != Decimal("0.00"):
         inv_item = db.query(InventoryItem).filter(
+            InventoryItem.owner_email == owner_email,
             InventoryItem.material_type == p_item.material_type,
             InventoryItem.is_active == True
         ).first()
@@ -546,9 +571,10 @@ def reconcile_actual_consumption(
 def delete_order(
     order_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    owner_email = get_owner_email(current_user)
+    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id), Order.owner_email == owner_email).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -556,7 +582,7 @@ def delete_order(
     db.delete(order)
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="DELETE",
         module="ORDERS",
         record_id=order_code,
@@ -629,7 +655,8 @@ def get_order_invoice_data(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    owner_email = get_owner_email(current_user)
+    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id), Order.owner_email == owner_email).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -651,7 +678,8 @@ def download_order_invoice_pdf(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    owner_email = get_owner_email(current_user)
+    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id), Order.owner_email == owner_email).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 

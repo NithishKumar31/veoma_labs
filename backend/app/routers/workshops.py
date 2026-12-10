@@ -9,7 +9,7 @@ from ..schemas import (
     WorkshopCreate, WorkshopResponse, WorkshopParticipantCreate, WorkshopParticipantResponse,
     WorkshopExpenseCreate, WorkshopExpenseResponse
 )
-from ..auth import get_current_user, check_permission, log_audit, require_super_admin
+from ..auth import get_current_user, check_permission, log_audit, require_super_admin, get_owner_email
 from ..services.calculation import round_money
 
 router = APIRouter(prefix="/api/workshops", tags=["Workshops"])
@@ -35,7 +35,8 @@ def list_workshops(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(Workshop)
+    owner_email = get_owner_email(current_user)
+    query = db.query(Workshop).filter(Workshop.owner_email == owner_email)
     if category:
         query = query.filter(Workshop.category == category)
     if status:
@@ -48,7 +49,8 @@ def get_workshop(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id)).first()
+    owner_email = get_owner_email(current_user)
+    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id), Workshop.owner_email == owner_email).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workshop not found")
     return ws
@@ -59,8 +61,10 @@ def create_workshop(
     db: Session = Depends(get_db),
     current_user: User = Depends(check_permission("can_manage_workshops"))
 ):
+    owner_email = get_owner_email(current_user)
     code = generate_workshop_code(db)
     ws = Workshop(
+        owner_email=owner_email,
         workshop_code=code,
         name=ws_in.name.strip(),
         category=ws_in.category,
@@ -102,7 +106,8 @@ def add_participant(
     db: Session = Depends(get_db),
     current_user: User = Depends(check_permission("can_manage_workshops"))
 ):
-    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id)).first()
+    owner_email = get_owner_email(current_user)
+    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id), Workshop.owner_email == owner_email).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workshop not found")
 
@@ -142,7 +147,8 @@ def add_workshop_expense(
     db: Session = Depends(get_db),
     current_user: User = Depends(check_permission("can_manage_workshops"))
 ):
-    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id)).first()
+    owner_email = get_owner_email(current_user)
+    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id), Workshop.owner_email == owner_email).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workshop not found")
 
@@ -181,16 +187,17 @@ def add_workshop_expense(
 def delete_workshop(
     workshop_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
-    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id)).first()
+    owner_email = get_owner_email(current_user)
+    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id), Workshop.owner_email == owner_email).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workshop not found")
     name = ws.name
     db.delete(ws)
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="DELETE",
         module="WORKSHOPS",
         record_id=workshop_id,

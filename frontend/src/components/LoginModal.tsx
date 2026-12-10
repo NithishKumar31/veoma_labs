@@ -13,6 +13,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [emailFieldReady, setEmailFieldReady] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,11 +25,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setError(
-        cleanEmail.toLowerCase() === 'admin'
-          ? 'Please enter the full email address "admin@veomalabs.com" instead of just "admin".'
-          : 'Please enter a valid Email ID including "@" (e.g. name@veomalabs.com).'
-      );
+      setError('Please enter a valid Email ID (e.g. name@gmail.com).');
       return;
     }
     if (!password) {
@@ -58,17 +55,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
           <div className="w-14 h-14 mx-auto mb-3 rounded-xl bg-gradient-to-tr from-cyan-400 to-blue-600 flex items-center justify-center font-extrabold text-white text-3xl shadow-lg">
             V
           </div>
-          <h2 className="text-xl font-bold tracking-tight">VEOMA LABS</h2>
+          <h2 className="text-xl font-bold tracking-tight text-white">VEOMA LABS</h2>
           <p className="text-xs text-cyan-300 font-medium tracking-wide uppercase mt-1">
             Business Management System
           </p>
-          <p className="text-[11px] text-slate-400 mt-1">
+          <p className="text-[11px] text-slate-300 mt-1">
             3D Printing • 3D Designing • 3D Scanning • Training
           </p>
         </div>
 
         {/* Login Form */}
-        <form onSubmit={handleLogin} noValidate autoComplete="off" className="p-8 space-y-5">
+        <form onSubmit={handleLogin} noValidate autoComplete="off" className="p-8 space-y-5 bg-white text-slate-900">
           {isGitHubPages && (
             <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs space-y-1 text-emerald-900">
               <div className="flex items-center space-x-1.5 font-bold">
@@ -82,14 +79,19 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
           )}
 
           {error && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-xs flex items-start space-x-2">
-              <AlertCircle size={16} className="flex-shrink-0 mt-0.5 text-rose-600" />
-              <span className="font-medium leading-relaxed">{error}</span>
+            <div
+              className="p-3 bg-rose-50 border border-rose-300 rounded-lg text-xs flex items-start space-x-2"
+              style={{ color: '#be123c' }}
+            >
+              <AlertCircle size={16} className="flex-shrink-0 mt-0.5" style={{ color: '#e11d48' }} />
+              <span className="font-semibold leading-relaxed" style={{ color: '#be123c' }}>
+                {error}
+              </span>
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+            <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5">
               Registered Email ID
             </label>
             <div className="relative">
@@ -98,36 +100,27 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
               </div>
               <input
                 type="email"
-                name="veoma_registered_email"
+                name="veoma_account_email"
                 inputMode="email"
                 required
+                readOnly={!emailFieldReady}
+                onFocus={() => setEmailFieldReady(true)}
+                onMouseDown={() => setEmailFieldReady(true)}
                 autoComplete="off"
                 value={email}
                 onChange={(e) => {
                   setEmail(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="admin@veomalabs.com"
+                placeholder="Enter your email ID"
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
               />
             </div>
-            {email.trim().toLowerCase() === 'admin' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEmail('admin@veomalabs.com');
-                  setError(null);
-                }}
-                className="mt-1.5 text-[11px] font-semibold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer"
-              >
-                Use default Super Admin email: admin@veomalabs.com →
-              </button>
-            )}
           </div>
 
           <div>
             <div className="flex items-center justify-between mb-1.5">
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
+              <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider">
                 Password
               </label>
               <button
@@ -145,10 +138,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
               </div>
               <input
                 type={showPassword ? 'text' : 'password'}
+                name="veoma_account_password"
                 required
-                autoComplete="current-password"
+                autoComplete="new-password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error) setError(null);
+                }}
                 placeholder="Enter password"
                 className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
               />
@@ -171,13 +168,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
             {loading ? 'Authenticating...' : 'Sign In to Dashboard'}
           </button>
 
-          <p className="text-[11px] text-center text-slate-400 pt-1">
-            Only registered users can sign in. Contact Super Admin for account access.
+          <p className="text-[11px] text-center text-slate-600 pt-1">
+            Each registered Email ID opens only its own private workspace.
           </p>
         </form>
 
         <div className="bg-slate-50 px-8 py-3 text-center border-t border-slate-200">
-          <p className="text-[10px] text-slate-500 flex items-center justify-center space-x-1">
+          <p className="text-[10px] text-slate-600 flex items-center justify-center space-x-1">
             <Shield size={12} className="text-blue-600" />
             <span>Veoma Labs Role-Based Enterprise Security</span>
           </p>

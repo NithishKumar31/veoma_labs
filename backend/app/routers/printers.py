@@ -6,7 +6,7 @@ from sqlalchemy import func
 from ..database import get_db
 from ..models import Printer, OrderProductionItem, Order, User
 from ..schemas import PrinterCreate, PrinterUpdate, PrinterResponse
-from ..auth import get_current_user, log_audit, require_super_admin
+from ..auth import get_current_user, log_audit, require_super_admin, get_owner_email
 
 router = APIRouter(prefix="/api/printers", tags=["Printers"])
 
@@ -15,13 +15,15 @@ def list_printers(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    printers = db.query(Printer).all()
+    owner_email = get_owner_email(current_user)
+    printers = db.query(Printer).filter(Printer.owner_email == owner_email).all()
     results = []
 
     for p in printers:
         # Calculate stats for this printer
         items = db.query(OrderProductionItem).join(Order).filter(
-            OrderProductionItem.printer_id == p.id
+            OrderProductionItem.printer_id == p.id,
+            Order.owner_email == owner_email
         ).all()
 
         completed_orders = set()
@@ -56,9 +58,11 @@ def list_printers(
 def add_printer(
     printer_in: PrinterCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
+    owner_email = get_owner_email(current_user)
     printer = Printer(
+        owner_email=owner_email,
         name=printer_in.name.strip(),
         model=printer_in.model.strip(),
         technology=printer_in.technology.upper().strip(),
@@ -72,7 +76,7 @@ def add_printer(
 
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="CREATE",
         module="PRINTERS",
         record_id=printer.id,
@@ -87,16 +91,17 @@ def add_printer(
 def delete_printer(
     printer_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
-    printer = db.query(Printer).filter(Printer.id == printer_id).first()
+    owner_email = get_owner_email(current_user)
+    printer = db.query(Printer).filter(Printer.id == printer_id, Printer.owner_email == owner_email).first()
     if not printer:
         raise HTTPException(status_code=404, detail="Printer not found")
     name = printer.name
     db.delete(printer)
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="DELETE",
         module="PRINTERS",
         record_id=printer_id,
@@ -110,9 +115,10 @@ def update_printer(
     printer_id: str,
     printer_up: PrinterUpdate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
-    printer = db.query(Printer).filter(Printer.id == printer_id).first()
+    owner_email = get_owner_email(current_user)
+    printer = db.query(Printer).filter(Printer.id == printer_id, Printer.owner_email == owner_email).first()
     if not printer:
         raise HTTPException(status_code=404, detail="Printer not found")
 
@@ -134,7 +140,7 @@ def update_printer(
 
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="UPDATE",
         module="PRINTERS",
         record_id=printer.id,
@@ -146,20 +152,21 @@ def update_printer(
     db.refresh(printer)
     return printer
 
-@router.delete("/{printer_id}")
-def delete_printer(
+@router.delete("/legacy/{printer_id}")
+def delete_printer_legacy(
     printer_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
-    printer = db.query(Printer).filter(Printer.id == printer_id).first()
+    owner_email = get_owner_email(current_user)
+    printer = db.query(Printer).filter(Printer.id == printer_id, Printer.owner_email == owner_email).first()
     if not printer:
         raise HTTPException(status_code=404, detail="Printer not found")
     name = printer.name
     db.delete(printer)
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="DELETE",
         module="PRINTERS",
         record_id=printer_id,

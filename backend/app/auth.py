@@ -46,6 +46,11 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         raise credentials_exception
     return user
 
+def get_owner_email(user: Optional[User]) -> str:
+    if user and getattr(user, "email", None):
+        return user.email.strip().lower()
+    return "admin@veomalabs.com"
+
 def require_super_admin(current_user: User = Depends(get_current_user)) -> User:
     if current_user.role != "SUPER_ADMIN":
         raise HTTPException(
@@ -79,6 +84,7 @@ def log_audit(
 ):
     """Creates a persistent audit log entry for changes."""
     log_entry = AuditLog(
+        owner_email=get_owner_email(user),
         user_id=user.id if user else None,
         username=user.username if user else "SYSTEM",
         action=action,

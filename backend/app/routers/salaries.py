@@ -9,7 +9,7 @@ from ..schemas import (
     EmployeeCreate, EmployeeResponse, SalaryRecordCreate, SalaryRecordResponse,
     RentRecordCreate, RentRecordResponse, RecurringExpenseCreate, RecurringExpenseResponse
 )
-from ..auth import get_current_user, require_super_admin, check_permission, log_audit
+from ..auth import get_current_user, require_super_admin, check_permission, log_audit, get_owner_email
 from ..services.calculation import round_money
 
 router = APIRouter(prefix="/api/finance", tags=["Salaries, Rent & Recurring Expenses"])
@@ -20,22 +20,32 @@ def list_employees(
     db: Session = Depends(get_db),
     admin: User = Depends(check_permission("can_view_salaries"))
 ):
-    return db.query(Employee).order_by(Employee.created_at.desc()).all()
+    owner_email = get_owner_email(admin)
+    return db.query(Employee).filter(Employee.owner_email == owner_email).order_by(Employee.created_at.desc()).all()
 
 @router.post("/employees", response_model=EmployeeResponse)
 def add_employee(
     emp_in: EmployeeCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
+    owner_email = get_owner_email(admin)
     emp_code = emp_in.employee_id.strip()
-    if not emp_code:
-        count = db.query(Employee).count()
-        emp_code = f"VOM-EMP-{count + 1:02d}"
-    if db.query(Employee).filter(Employee.employee_id == emp_code).first():
-        raise HTTPException(status_code=400, detail="Employee ID already exists")
+    if not emp_code or db.query(Employee).filter(Employee.employee_id == emp_code).first():
+        existing_codes = [e[0] for e in db.query(Employee.employee_id).all()]
+        max_num = 0
+        for c in existing_codes:
+            if c.startswith("VOM-EMP-"):
+                try:
+                    n = int(c.replace("VOM-EMP-", ""))
+                    if n > max_num:
+                        max_num = n
+                except ValueError:
+                    pass
+        emp_code = f"VOM-EMP-{max_num + 1:02d}"
 
     emp = Employee(
+        owner_email=owner_email,
         employee_id=emp_code,
         full_name=emp_in.full_name.strip(),
         designation=emp_in.designation.strip() or "Staff",
@@ -69,7 +79,8 @@ def list_salaries(
     db: Session = Depends(get_db),
     admin: User = Depends(check_permission("can_view_salaries"))
 ):
-    query = db.query(SalaryRecord).join(Employee)
+    owner_email = get_owner_email(admin)
+    query = db.query(SalaryRecord).join(Employee).filter(SalaryRecord.owner_email == owner_email)
     if month:
         query = query.filter(SalaryRecord.salary_month == month)
     if employee_id:
@@ -87,14 +98,16 @@ def list_salaries(
 def record_salary_entry(
     sal_in: SalaryRecordCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
-    emp = db.query(Employee).filter(Employee.id == sal_in.employee_id).first()
+    owner_email = get_owner_email(admin)
+    emp = db.query(Employee).filter(Employee.id == sal_in.employee_id, Employee.owner_email == owner_email).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
 
     # Check duplicate salary record for same employee and month
     existing = db.query(SalaryRecord).filter(
+        SalaryRecord.owner_email == owner_email,
         SalaryRecord.employee_id == emp.id,
         SalaryRecord.salary_month == sal_in.salary_month
     ).first()
@@ -108,6 +121,7 @@ def record_salary_entry(
     status = "PAID" if amount_paid >= total_payable else ("PARTIAL" if amount_paid > Decimal("0.00") else "UNPAID")
 
     record = SalaryRecord(
+        owner_email=owner_email,
         employee_id=emp.id,
         salary_month=sal_in.salary_month,
         base_salary=sal_in.base_salary,
@@ -147,16 +161,21 @@ def list_rent_records(
     db: Session = Depends(get_db),
     admin: User = Depends(check_permission("can_view_salaries"))
 ):
-    return db.query(RentRecord).order_by(RentRecord.rent_month.desc()).all()
+    owner_email = get_owner_email(admin)
+    return db.query(RentRecord).filter(RentRecord.owner_email == owner_email).order_by(RentRecord.rent_month.desc()).all()
 
 @router.post("/rent", response_model=RentRecordResponse)
 def record_rent_payment(
     rent_in: RentRecordCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
-    # Enforce strictly: Avoid creating duplicate rent records for the same month!
-    existing = db.query(RentRecord).filter(RentRecord.rent_month == rent_in.rent_month.strip()).first()
+    owner_email = get_owner_email(admin)
+    # Enforce strictly: Avoid creating duplicate rent records for the same month within this account!
+    existing = db.query(RentRecord).filter(
+        RentRecord.owner_email == owner_email,
+        RentRecord.rent_month == rent_in.rent_month.strip()
+    ).first()
     if existing:
         raise HTTPException(
             status_code=400,
@@ -164,6 +183,7 @@ def record_rent_payment(
         )
 
     rent = RentRecord(
+        owner_email=owner_email,
         rent_month=rent_in.rent_month.strip(),
         amount=rent_in.amount,
         payment_date=rent_in.payment_date or datetime.utcnow(),
@@ -194,15 +214,18 @@ def list_recurring_expenses(
     db: Session = Depends(get_db),
     admin: User = Depends(check_permission("can_view_salaries"))
 ):
-    return db.query(RecurringExpense).all()
+    owner_email = get_owner_email(admin)
+    return db.query(RecurringExpense).filter(RecurringExpense.owner_email == owner_email).all()
 
 @router.post("/recurring", response_model=RecurringExpenseResponse)
 def add_recurring_expense(
     rec_in: RecurringExpenseCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
+    owner_email = get_owner_email(admin)
     rec = RecurringExpense(
+        owner_email=owner_email,
         name=rec_in.name.strip(),
         category=rec_in.category.strip(),
         monthly_amount=rec_in.monthly_amount,
@@ -219,9 +242,10 @@ def add_recurring_expense(
 def delete_employee(
     employee_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
-    emp = db.query(Employee).filter(Employee.id == employee_id).first()
+    owner_email = get_owner_email(admin)
+    emp = db.query(Employee).filter(Employee.id == employee_id, Employee.owner_email == owner_email).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     name = emp.full_name
@@ -234,9 +258,10 @@ def delete_employee(
 def delete_salary(
     salary_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
-    sal = db.query(SalaryRecord).filter(SalaryRecord.id == salary_id).first()
+    owner_email = get_owner_email(admin)
+    sal = db.query(SalaryRecord).filter(SalaryRecord.id == salary_id, SalaryRecord.owner_email == owner_email).first()
     if not sal:
         raise HTTPException(status_code=404, detail="Salary record not found")
     db.delete(sal)
@@ -248,9 +273,10 @@ def delete_salary(
 def delete_rent(
     rent_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
-    rent = db.query(RentRecord).filter(RentRecord.id == rent_id).first()
+    owner_email = get_owner_email(admin)
+    rent = db.query(RentRecord).filter(RentRecord.id == rent_id, RentRecord.owner_email == owner_email).first()
     if not rent:
         raise HTTPException(status_code=404, detail="Rent record not found")
     db.delete(rent)
@@ -262,9 +288,10 @@ def delete_rent(
 def delete_recurring(
     recurring_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    admin: User = Depends(check_permission("can_view_salaries"))
 ):
-    rec = db.query(RecurringExpense).filter(RecurringExpense.id == recurring_id).first()
+    owner_email = get_owner_email(admin)
+    rec = db.query(RecurringExpense).filter(RecurringExpense.id == recurring_id, RecurringExpense.owner_email == owner_email).first()
     if not rec:
         raise HTTPException(status_code=404, detail="Recurring expense not found")
     db.delete(rec)

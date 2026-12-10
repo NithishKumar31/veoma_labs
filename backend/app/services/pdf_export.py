@@ -8,7 +8,7 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from sqlalchemy.orm import Session
 from ..models import Order, Customer, DailyExpense, Workshop
 
-def generate_pdf_report(db: Session, report_type: str, start_date: str = None, end_date: str = None) -> io.BytesIO:
+def generate_pdf_report(db: Session, report_type: str, start_date: str = None, end_date: str = None, owner_email: str = "admin@veomalabs.com") -> io.BytesIO:
     output = io.BytesIO()
     doc = SimpleDocTemplate(
         output,
@@ -48,7 +48,7 @@ def generate_pdf_report(db: Session, report_type: str, start_date: str = None, e
 
     if report_type.upper() == "ORDERS":
         table_data.append(["Order ID", "Customer", "Phone", "Model Name", "Status", "Date", "Direct Cost", "Price", "Paid", "Balance"])
-        orders = db.query(Order).join(Customer).order_by(Order.order_date.desc()).limit(50).all()
+        orders = db.query(Order).join(Customer).filter(Order.owner_email == owner_email).order_by(Order.order_date.desc()).limit(50).all()
 
         total_cost = Decimal("0.00")
         total_rev = Decimal("0.00")
@@ -80,7 +80,7 @@ def generate_pdf_report(db: Session, report_type: str, start_date: str = None, e
 
     elif report_type.upper() == "EXPENSES":
         table_data.append(["Code", "Date", "Category", "Description", "Amount", "Method", "Paid By"])
-        expenses = db.query(DailyExpense).filter(DailyExpense.is_archived == False).order_by(DailyExpense.expense_date.desc()).limit(60).all()
+        expenses = db.query(DailyExpense).filter(DailyExpense.owner_email == owner_email, DailyExpense.is_archived == False).order_by(DailyExpense.expense_date.desc()).limit(60).all()
         total_exp = Decimal("0.00")
         for e in expenses:
             table_data.append([
