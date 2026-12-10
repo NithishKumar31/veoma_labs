@@ -134,14 +134,15 @@ export const Layout: React.FC<LayoutProps> = ({
           <div className="p-4 mx-3 my-3 bg-slate-800/80 rounded-xl border border-slate-700/60 flex items-center justify-between">
             <div className="overflow-hidden pr-2">
               <p className="text-xs font-semibold text-white truncate">{user.full_name}</p>
-              <div className="flex items-center space-x-1.5 mt-0.5">
+              <p className="text-[10px] text-cyan-300 truncate mt-0.5" title={user.email}>{user.email}</p>
+              <div className="flex items-center space-x-1.5 mt-1">
                 <span
                   className={`inline-block w-2 h-2 rounded-full ${
-                    isSuperAdmin ? 'bg-cyan-400' : 'bg-amber-400'
+                    isSuperAdmin ? 'bg-cyan-400' : 'bg-emerald-400'
                   }`}
                 />
                 <span className="text-[10px] font-medium text-slate-300 uppercase tracking-wider">
-                  {isSuperAdmin ? 'Super Admin' : 'Sub Admin'}
+                  {isSuperAdmin ? 'Super Admin' : 'Private Workspace'}
                 </span>
               </div>
             </div>

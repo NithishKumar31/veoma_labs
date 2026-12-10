@@ -372,6 +372,82 @@ const getAllCloudUsersRaw = async (): Promise<any[]> => {
 
 export const apiClient = {
   // Auth
+  checkEmailStatus: async (email: string): Promise<{ email: string; registered: boolean }> => {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail) {
+      throw new Error('Please enter a valid Email ID.');
+    }
+    return safeApiCall(
+      async () => (await api.post('/api/auth/check-email', { email: cleanEmail })).data,
+      async () => {
+        const allUsers = await getAllCloudUsersRaw();
+        const exists = allUsers.some((u) => String(u.email || '').trim().toLowerCase() === cleanEmail);
+        return { email: cleanEmail, registered: exists };
+      }
+    );
+  },
+
+  registerWithEmail: async (payload: { email: string; password: string; full_name?: string }) => {
+    const cleanEmail = String(payload.email || '').trim().toLowerCase();
+    const pwd = String(payload.password || '');
+    const cleanName = String(payload.full_name || '').trim() || cleanEmail.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) || 'Workspace User';
+    if (!cleanEmail) throw new Error('Email ID is required');
+    if (pwd.length < 6) throw new Error('Password must be at least 6 characters long');
+
+    const salt = generateAuthSalt();
+    const auth_hash = await computePasswordHash(cleanEmail, salt, pwd);
+
+    return safeApiCall(
+      async () => {
+        const res = await api.post('/api/auth/register', { email: cleanEmail, password: pwd, full_name: cleanName });
+        try {
+          const cloudRecord = stripUndefined({ ...res.data.user, is_active: true, auth_salt: salt, auth_hash });
+          await setDoc(doc(db, 'users', String(res.data.user.id)), cloudRecord, { merge: true }).catch(() => {});
+          const existingLocal = JSON.parse(localStorage.getItem('veoma_local_users') || '[]');
+          const filtered = existingLocal.filter((u: any) => String(u.email || '').toLowerCase() !== cleanEmail);
+          localStorage.setItem('veoma_local_users', JSON.stringify([cloudRecord, ...filtered]));
+        } catch {}
+        return res.data;
+      },
+      async () => {
+        const existing = await getAllCloudUsersRaw();
+        if (existing.some((u) => String(u.email || '').trim().toLowerCase() === cleanEmail)) {
+          throw new Error('This email ID is already registered. Please sign in with your password.');
+        }
+        const baseUsername = (cleanEmail.split('@')[0] || 'user').toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'user';
+        const username = `${baseUsername === 'admin' ? 'user_admin' : baseUsername}_${Date.now().toString(36).slice(-4)}`;
+        const newUser: any = {
+          id: 'user-' + Date.now(),
+          username,
+          email: cleanEmail,
+          full_name: cleanName,
+          role: 'SUB_ADMIN',
+          permissions: {
+            can_view_profits: true,
+            can_view_salaries: true,
+            can_view_gst: true,
+            can_manage_users: false,
+            can_delete_financials: true,
+            can_manage_inventory: true,
+            can_manage_workshops: true,
+            can_backup_database: false
+          },
+          is_active: true,
+          auth_salt: salt,
+          auth_hash
+        };
+        try {
+          await setDoc(doc(db, 'users', newUser.id), stripUndefined(newUser), { merge: true });
+        } catch {}
+        localStorage.setItem('veoma_local_users', JSON.stringify([newUser, ...existing]));
+        return {
+          message: 'Password created successfully. You can now sign in with your email ID and password.',
+          user: sanitizeCloudUser(newUser)
+        };
+      }
+    );
+  },
+
   login: async (credentials: { email: string; password: string }) => {
     const cleanEmail = String(credentials.email || '').trim().toLowerCase();
     const pwd = String(credentials.password || '');

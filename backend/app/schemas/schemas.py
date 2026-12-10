@@ -14,6 +14,14 @@ class LoginRequest(BaseModel):
     username: Optional[str] = None
     password: str
 
+class CheckEmailRequest(BaseModel):
+    email: EmailStr
+
+class RegisterRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=6, max_length=128)
+    full_name: Optional[str] = None
+
 class UserCreate(BaseModel):
     username: str
     email: EmailStr
