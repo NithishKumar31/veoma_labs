@@ -23,7 +23,7 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (res) => res,
   (error) => {
-    if (error.response?.status === 401) {
+    if (error.response?.status === 401 && localStorage.getItem('veoma_token')) {
       localStorage.removeItem('veoma_token');
       localStorage.removeItem('veoma_user');
       window.dispatchEvent(new Event('veoma_auth_change'));
@@ -31,6 +31,20 @@ api.interceptors.response.use(
     return Promise.reject(error);
   }
 );
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, fallbackValue: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallbackValue), ms);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
 
@@ -344,8 +358,10 @@ const sanitizeCloudUser = (raw: any): User => {
 const getAllCloudUsersRaw = async (): Promise<any[]> => {
   let cloudList: any[] = [];
   try {
-    const snap = await getDocs(collection(db, 'users'));
-    cloudList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const snap = await withTimeout(getDocs(collection(db, 'users')), 2500, null as any);
+    if (snap && snap.docs) {
+      cloudList = snap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
+    }
   } catch {}
   let localList: any[] = [];
   try {
@@ -354,9 +370,15 @@ const getAllCloudUsersRaw = async (): Promise<any[]> => {
   } catch {}
 
   const mergedMap = new Map<string, any>();
-  for (const u of [...localList, ...cloudList]) {
+  for (const u of [...cloudList, ...localList]) {
     const key = String(u.email || u.id || '').trim().toLowerCase();
-    if (key) mergedMap.set(key, u);
+    if (!key) continue;
+    const prev = mergedMap.get(key);
+    const prevTs = Number(prev?.auth_updated_at || 0);
+    const nextTs = Number(u?.auth_updated_at || 0);
+    if (!prev || nextTs >= prevTs) {
+      mergedMap.set(key, u);
+    }
   }
   if (!mergedMap.has(DEFAULT_ADMIN_EMAIL)) {
     const defaultSalt = 'veoma-default-admin-2026';
@@ -401,8 +423,14 @@ export const apiClient = {
       async () => {
         const res = await api.post('/api/auth/register', { email: cleanEmail, password: pwd, full_name: cleanName });
         try {
-          const cloudRecord = stripUndefined({ ...res.data.user, is_active: true, auth_salt: salt, auth_hash });
-          await setDoc(doc(db, 'users', String(res.data.user.id)), cloudRecord, { merge: true }).catch(() => {});
+          const cloudRecord = stripUndefined({
+            ...res.data.user,
+            is_active: true,
+            auth_salt: salt,
+            auth_hash,
+            auth_updated_at: Date.now()
+          });
+          withTimeout(setDoc(doc(db, 'users', String(res.data.user.id)), cloudRecord, { merge: true }).catch(() => {}), 2000, undefined);
           const existingLocal = JSON.parse(localStorage.getItem('veoma_local_users') || '[]');
           const filtered = existingLocal.filter((u: any) => String(u.email || '').toLowerCase() !== cleanEmail);
           localStorage.setItem('veoma_local_users', JSON.stringify([cloudRecord, ...filtered]));
@@ -434,11 +462,10 @@ export const apiClient = {
           },
           is_active: true,
           auth_salt: salt,
-          auth_hash
+          auth_hash,
+          auth_updated_at: Date.now()
         };
-        try {
-          await setDoc(doc(db, 'users', newUser.id), stripUndefined(newUser), { merge: true });
-        } catch {}
+        await withTimeout(setDoc(doc(db, 'users', newUser.id), stripUndefined(newUser), { merge: true }).catch(() => {}), 2500, undefined);
         localStorage.setItem('veoma_local_users', JSON.stringify([newUser, ...existing]));
         return {
           message: 'Password created successfully. You can now sign in with your email ID and password.',
@@ -458,12 +485,18 @@ export const apiClient = {
     return safeApiCall(
       async () => {
         const res = await api.post('/api/auth/login', { email: cleanEmail, password: pwd });
-        // Cache salted hash locally/Firestore so registered user can also authenticate in offline/GitHub Pages mode
+        // Cache salted hash locally/Firestore without blocking UI response
         try {
           const salt = generateAuthSalt();
           const auth_hash = await computePasswordHash(cleanEmail, salt, pwd);
-          const syncedDoc = stripUndefined({ ...res.data.user, is_active: true, auth_salt: salt, auth_hash });
-          await setDoc(doc(db, 'users', String(res.data.user.id)), syncedDoc, { merge: true }).catch(() => {});
+          const syncedDoc = stripUndefined({
+            ...res.data.user,
+            is_active: true,
+            auth_salt: salt,
+            auth_hash,
+            auth_updated_at: Date.now()
+          });
+          withTimeout(setDoc(doc(db, 'users', String(res.data.user.id)), syncedDoc, { merge: true }).catch(() => {}), 2000, undefined);
           const existingLocal = JSON.parse(localStorage.getItem('veoma_local_users') || '[]');
           const filtered = existingLocal.filter((u: any) => String(u.email || '').toLowerCase() !== cleanEmail);
           localStorage.setItem('veoma_local_users', JSON.stringify([syncedDoc, ...filtered]));

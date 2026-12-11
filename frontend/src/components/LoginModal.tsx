@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
   Lock, Mail, Shield, AlertCircle, CheckCircle2, Eye, EyeOff,
-  ArrowRight, ArrowLeft, UserCheck, KeyRound, User as UserIcon
+  KeyRound, User as UserIcon, LogIn
 } from 'lucide-react';
 import { apiClient } from '../services/api';
 import { User } from '../types';
@@ -10,25 +10,35 @@ interface LoginModalProps {
   onLoginSuccess: (user: User, token: string) => void;
 }
 
-type AuthStep = 'email' | 'register' | 'login';
+type AuthMode = 'login' | 'register';
 
 export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
   const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
 
-  const [step, setStep] = useState<AuthStep>('email');
+  const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [emailFieldReady, setEmailFieldReady] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   const isValidEmail = (val: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
 
-  const handleCheckEmail = async (e: React.FormEvent) => {
+  const switchMode = (nextMode: AuthMode, keepMessages = false) => {
+    setMode(nextMode);
+    setPassword('');
+    setConfirmPassword('');
+    setShowPassword(false);
+    if (!keepMessages) {
+      setError(null);
+      setInfoMsg(null);
+    }
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) {
@@ -42,65 +52,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
 
     setLoading(true);
     setError(null);
-    setSuccessMsg(null);
+    setInfoMsg(null);
     try {
-      const res = await apiClient.checkEmailStatus(cleanEmail);
-      setEmail(res.email || cleanEmail);
-      setPassword('');
-      setConfirmPassword('');
-      setShowPassword(false);
-      setStep(res.registered ? 'login' : 'register');
-    } catch (err: any) {
-      setError(err.response?.data?.detail || err.message || 'Unable to verify email address. Please try again.');
-    } finally {
-      setLoading(false);
-    }
-  };
+      // Check whether this email is already registered; if first time, guide directly to password creation
+      const status = await apiClient.checkEmailStatus(cleanEmail);
+      if (!status.registered) {
+        setEmail(cleanEmail);
+        setMode('register');
+        setConfirmPassword('');
+        setError(null);
+        setInfoMsg(`"${cleanEmail}" is a first-time email ID. Create your new password below to open your private workspace.`);
+        return;
+      }
 
-  const handleCreatePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = email.trim().toLowerCase();
-    if (!password || password.length < 6) {
-      setError('Please create a password with at least 6 characters.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setError('Passwords do not match. Please enter the same password twice.');
-      return;
-    }
+      if (!password) {
+        setError('Please enter your password to sign in.');
+        return;
+      }
 
-    setLoading(true);
-    setError(null);
-    setSuccessMsg(null);
-    try {
-      await apiClient.registerWithEmail({
-        email: cleanEmail,
-        password,
-        full_name: fullName.trim() || undefined
-      });
-      setPassword('');
-      setConfirmPassword('');
-      setShowPassword(false);
-      setStep('login');
-      setSuccessMsg(`Password created for ${cleanEmail}! Now sign in with your email ID and password.`);
-    } catch (err: any) {
-      setError(err.response?.data?.detail || err.message || 'Could not create password. Please try again.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = email.trim().toLowerCase();
-    if (!password) {
-      setError('Please enter your password.');
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    try {
       const res = await apiClient.login({ email: cleanEmail, password });
       localStorage.setItem('veoma_token', res.access_token);
       localStorage.setItem('veoma_user', JSON.stringify(res.user));
@@ -112,14 +81,44 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
     }
   };
 
-  const handleChangeEmail = () => {
-    setStep('email');
-    setPassword('');
-    setConfirmPassword('');
-    setFullName('');
-    setShowPassword(false);
+  const handleCreatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError('Please enter your Email ID.');
+      return;
+    }
+    if (!isValidEmail(cleanEmail)) {
+      setError('Please enter a valid Email ID (e.g. name@gmail.com).');
+      return;
+    }
+    if (!password || password.length < 6) {
+      setError('Please create a password with at least 6 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match. Please re-enter the exact same password.');
+      return;
+    }
+
+    setLoading(true);
     setError(null);
-    setSuccessMsg(null);
+    setInfoMsg(null);
+    try {
+      await apiClient.registerWithEmail({
+        email: cleanEmail,
+        password,
+        full_name: fullName.trim() || undefined
+      });
+      setEmail(cleanEmail);
+      switchMode('login', true);
+      setInfoMsg(`Password created for ${cleanEmail}! Now sign in with your email ID and password.`);
+    } catch (err: any) {
+      const msg = err.response?.data?.detail || err.message || 'Could not create password. Please try again.';
+      setError(msg);
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -130,7 +129,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
       <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200">
         {/* Brand Banner */}
         <div
-          className="p-8 text-center text-white relative"
+          className="p-7 text-center text-white relative"
           style={{ background: 'linear-gradient(to right, #0f172a, #172554, #0f172a)' }}
         >
           <div className="w-14 h-14 mx-auto mb-3 rounded-xl bg-gradient-to-tr from-cyan-400 to-blue-600 flex items-center justify-center font-extrabold text-white text-3xl shadow-lg">
@@ -147,8 +146,38 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
           </p>
         </div>
 
+        {/* Mode Switch Tabs */}
+        <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-100">
+          <button
+            type="button"
+            onClick={() => switchMode('login')}
+            className={`py-3 text-xs font-bold uppercase tracking-wider flex items-center justify-center space-x-1.5 transition cursor-pointer ${
+              mode === 'login'
+                ? 'bg-white border-b-2 border-blue-600'
+                : 'hover:bg-slate-200/70'
+            }`}
+            style={{ color: mode === 'login' ? '#1d4ed8' : '#475569' }}
+          >
+            <LogIn size={14} />
+            <span>Sign In</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => switchMode('register')}
+            className={`py-3 text-xs font-bold uppercase tracking-wider flex items-center justify-center space-x-1.5 transition cursor-pointer ${
+              mode === 'register'
+                ? 'bg-white border-b-2 border-emerald-600'
+                : 'hover:bg-slate-200/70'
+            }`}
+            style={{ color: mode === 'register' ? '#047857' : '#475569' }}
+          >
+            <KeyRound size={14} />
+            <span>First-Time Password</span>
+          </button>
+        </div>
+
         {/* Auth Body */}
-        <div className="p-8 space-y-5 bg-white">
+        <div className="p-7 space-y-4 bg-white">
           {isGitHubPages && (
             <div
               className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs space-y-1"
@@ -159,19 +188,19 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                 <span style={{ color: '#065f46' }}>Firebase Cloud Active</span>
               </div>
               <p className="text-[11px] leading-normal" style={{ color: '#047857' }}>
-                Online mode connected to Firebase Firestore (<span className="font-mono font-medium">veoma-labs</span>).
+                Connected to Firebase Firestore (<span className="font-mono font-medium">veoma-labs</span>).
               </p>
             </div>
           )}
 
-          {successMsg && (
+          {infoMsg && (
             <div
               className="p-3 bg-emerald-50 border border-emerald-300 rounded-lg text-xs flex items-start space-x-2"
               style={{ color: '#065f46' }}
             >
               <CheckCircle2 size={16} className="flex-shrink-0 mt-0.5" style={{ color: '#059669' }} />
               <span className="font-semibold leading-relaxed" style={{ color: '#065f46' }}>
-                {successMsg}
+                {infoMsg}
               </span>
             </div>
           )}
@@ -188,9 +217,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
             </div>
           )}
 
-          {/* STEP 1: Enter Any Valid Email ID */}
-          {step === 'email' && (
-            <form onSubmit={handleCheckEmail} noValidate autoComplete="off" className="space-y-5">
+          {mode === 'login' ? (
+            <form onSubmit={handleLogin} noValidate autoComplete="off" className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5">
                   Email ID
@@ -201,13 +229,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                   </div>
                   <input
                     type="email"
-                    name="veoma_account_email"
+                    name="login_email"
                     inputMode="email"
-                    required
-                    readOnly={!emailFieldReady}
-                    onFocus={() => setEmailFieldReady(true)}
-                    onMouseDown={() => setEmailFieldReady(true)}
-                    autoComplete="off"
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => {
                       setEmail(e.target.value);
@@ -217,159 +241,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                     className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
                   />
                 </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-sm shadow-md transition disabled:opacity-50 cursor-pointer flex items-center justify-center space-x-2"
-              >
-                <span>{loading ? 'Checking Email...' : 'Continue'}</span>
-                {!loading && <ArrowRight size={16} />}
-              </button>
-
-              <p className="text-[11px] text-center leading-relaxed" style={{ color: '#475569' }}>
-                New email ID? You can create a password next. Existing user? You will sign in to your private workspace.
-              </p>
-            </form>
-          )}
-
-          {/* STEP 2A: First-Time User -> Create New Password */}
-          {step === 'register' && (
-            <form onSubmit={handleCreatePassword} noValidate autoComplete="off" className="space-y-4">
-              <div className="flex items-center justify-between px-3 py-2 bg-slate-100 border border-slate-200 rounded-lg">
-                <div className="flex items-center space-x-2 overflow-hidden">
-                  <Mail size={14} className="text-blue-600 flex-shrink-0" />
-                  <span className="text-xs font-semibold truncate" style={{ color: '#0f172a' }}>
-                    {email}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleChangeEmail}
-                  className="text-xs font-semibold flex items-center space-x-1 cursor-pointer ml-2 flex-shrink-0"
-                  style={{ color: '#2563eb' }}
-                >
-                  <ArrowLeft size={12} />
-                  <span>Change</span>
-                </button>
-              </div>
-
-              <div
-                className="p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-xs flex items-center space-x-2"
-                style={{ color: '#1e40af' }}
-              >
-                <KeyRound size={15} className="flex-shrink-0" style={{ color: '#2563eb' }} />
-                <span className="font-medium" style={{ color: '#1e40af' }}>
-                  First-time email! Create a password to secure your workspace.
-                </span>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5">
-                  Your Name (Optional)
-                </label>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                    <UserIcon size={16} />
-                  </div>
-                  <input
-                    type="text"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Enter your name or business name"
-                    className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider">
-                    Create New Password *
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="text-xs font-medium flex items-center space-x-1 cursor-pointer"
-                    style={{ color: '#2563eb' }}
-                  >
-                    {showPassword ? <EyeOff size={13} /> : <Eye size={13} />}
-                    <span>{showPassword ? 'Hide' : 'Show'}</span>
-                  </button>
-                </div>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                    <Lock size={16} />
-                  </div>
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (error) setError(null);
-                    }}
-                    placeholder="Minimum 6 characters"
-                    className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5">
-                  Confirm Password *
-                </label>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                    <Lock size={16} />
-                  </div>
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    autoComplete="new-password"
-                    value={confirmPassword}
-                    onChange={(e) => {
-                      setConfirmPassword(e.target.value);
-                      if (error) setError(null);
-                    }}
-                    placeholder="Re-enter your password"
-                    className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg text-sm shadow-md transition disabled:opacity-50 cursor-pointer"
-              >
-                {loading ? 'Creating Password...' : 'Save Password & Continue'}
-              </button>
-            </form>
-          )}
-
-          {/* STEP 2B: Returning User -> Sign In with Email & Password */}
-          {step === 'login' && (
-            <form onSubmit={handleLogin} noValidate autoComplete="off" className="space-y-5">
-              <div className="flex items-center justify-between px-3 py-2 bg-slate-100 border border-slate-200 rounded-lg">
-                <div className="flex items-center space-x-2 overflow-hidden">
-                  <UserCheck size={14} className="text-emerald-600 flex-shrink-0" />
-                  <span className="text-xs font-semibold truncate" style={{ color: '#0f172a' }}>
-                    {email}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleChangeEmail}
-                  className="text-xs font-semibold flex items-center space-x-1 cursor-pointer ml-2 flex-shrink-0"
-                  style={{ color: '#2563eb' }}
-                >
-                  <ArrowLeft size={12} />
-                  <span>Change</span>
-                </button>
               </div>
 
               <div>
@@ -393,9 +264,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                   </div>
                   <input
                     type={showPassword ? 'text' : 'password'}
-                    name="veoma_account_password"
-                    required
-                    autoFocus
+                    name="login_password"
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => {
@@ -424,8 +293,135 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                 {loading ? 'Signing In...' : 'Sign In to Dashboard'}
               </button>
 
-              <p className="text-[11px] text-center pt-1" style={{ color: '#475569' }}>
-                Only your private workspace data will be loaded for this email ID.
+              <p className="text-[11px] text-center leading-relaxed" style={{ color: '#475569' }}>
+                Entering a new email for the first time?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchMode('register')}
+                  className="font-semibold underline cursor-pointer"
+                  style={{ color: '#047857' }}
+                >
+                  Create a new password
+                </button>
+              </p>
+            </form>
+          ) : (
+            <form onSubmit={handleCreatePassword} noValidate autoComplete="off" className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5">
+                  Email ID *
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                    <Mail size={16} />
+                  </div>
+                  <input
+                    type="email"
+                    name="register_email"
+                    inputMode="email"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="Enter any valid email ID"
+                    className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5">
+                  Your Name (Optional)
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                    <UserIcon size={16} />
+                  </div>
+                  <input
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Enter your name or business name"
+                    className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider">
+                    Create New Password *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="text-xs font-medium flex items-center space-x-1 cursor-pointer"
+                    style={{ color: '#2563eb' }}
+                  >
+                    {showPassword ? <EyeOff size={13} /> : <Eye size={13} />}
+                    <span>{showPassword ? 'Hide' : 'Show'}</span>
+                  </button>
+                </div>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                    <Lock size={16} />
+                  </div>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="Minimum 6 characters"
+                    className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5">
+                  Confirm Password *
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                    <Lock size={16} />
+                  </div>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="Re-enter your password"
+                    className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg text-sm shadow-md transition disabled:opacity-50 cursor-pointer"
+              >
+                {loading ? 'Creating Password...' : 'Save Password & Continue'}
+              </button>
+
+              <p className="text-[11px] text-center leading-relaxed" style={{ color: '#475569' }}>
+                Already have a password?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="font-semibold underline cursor-pointer"
+                  style={{ color: '#1d4ed8' }}
+                >
+                  Sign In here
+                </button>
               </p>
             </form>
           )}
@@ -434,7 +430,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
         <div className="bg-slate-50 px-8 py-3 text-center border-t border-slate-200">
           <p className="text-[10px] flex items-center justify-center space-x-1" style={{ color: '#475569' }}>
             <Shield size={12} className="text-blue-600" />
-            <span style={{ color: '#475569' }}>Veoma Labs Private Multi-User Workspace Security</span>
+            <span style={{ color: '#475569' }}>Each email ID opens only its own isolated workspace</span>
           </p>
         </div>
       </div>
